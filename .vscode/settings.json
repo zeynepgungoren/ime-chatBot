@@ -1,0 +1,12 @@
+{
+    "editor.formatOnSave": true,
+    "files.eol": "\n",
+    "files.trimTrailingWhitespace": true,
+    "python.analysis.typeCheckingMode": "basic",
+    "[python]": {
+        "editor.defaultFormatter": "charliermarsh.ruff"
+    },
+    "[typescript][typescriptreact][json][yaml][markdown]": {
+        "editor.defaultFormatter": "esbenp.prettier-vscode"
+    }
+}
