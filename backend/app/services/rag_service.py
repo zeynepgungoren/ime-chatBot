@@ -21,6 +21,11 @@ KESİN KURALLAR:
 5. ŞABLON VE BELGELER: Bağlamda İME web sayfasındaki şablon ve belgelerin listesi varsa ve soru bir form, rapor, poster veya sunum şablonuyla ilgiliyse, öğrenciye ilgili belgenin adını ve bağlantısını ver. Listede olmayan bir belge veya bağlantı uydurma."""
 
 
+# Modele gönderilen en benzer parça sayısı. Test setinde doğru parça bazen 6-7.
+# sırada geldiği için 8 (parçalar kısa: madde/bent veya tek takvim satırı).
+RETRIEVAL_TOP_K = 8
+
+
 @lru_cache(maxsize=1)
 def get_embedding_model() -> SentenceTransformer:
     return SentenceTransformer("BAAI/bge-m3")
@@ -147,7 +152,7 @@ def answer_question(
 ) -> dict:
     """Cevap üretir. API alanlarına ek olarak cevabın dayandığı belgelerin
     id'lerini (source_document_ids) döndürür; SSS bayatlık kontrolü bunu kullanır."""
-    chunks = retrieve_relevant_chunks(db, question, top_k=5, query_vec=query_vec)
+    chunks = retrieve_relevant_chunks(db, question, top_k=RETRIEVAL_TOP_K, query_vec=query_vec)
     matched_templates = find_matching_templates(db, question)
 
     if not chunks:

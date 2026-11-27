@@ -253,7 +253,12 @@ def parse_takvim_chunks(pdf_bytes: bytes) -> tuple[list[dict], str]:
     Parçaları ve akademik yılı döndürür.
     """
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    full_text = fix_pdf_turkish("\n".join(str(page.get_text("text")) for page in doc))
+    return chunk_takvim_text("\n".join(str(page.get_text("text")) for page in doc))
+
+
+def chunk_takvim_text(full_text: str) -> tuple[list[dict], str]:
+    """parse_takvim_chunks'ın metin kısmı (PDF'siz test edilebilsin diye ayrı)."""
+    full_text = fix_pdf_turkish(full_text)
     academic_year = detect_academic_year(full_text)
     lines = [line.strip() for line in full_text.split("\n") if line.strip()]
 

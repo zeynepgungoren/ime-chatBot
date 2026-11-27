@@ -1,0 +1,176 @@
+# İME Asistanı test soru seti
+#
+# Çalıştırma (backend klasöründen):  python -m eval.run_eval
+#
+# Alanlar:
+#   question     : Öğrencinin sorusu
+#   contains     : Cevapta geçmesi gerekenler. Her madde bir gruptur; grup bir
+#                  listeyse içindekilerden BİRİNİN geçmesi yeterlidir.
+#                  Karşılaştırma büyük/küçük harf ve "2,5"/"2.5" farkına duyarsızdır.
+#   sources      : `sources` alanında geçmesi gereken kaynaklar (her biri bir
+#                  kaynağın parçası olarak aranır). Liste içinde liste = alternatifler.
+#   templates    : Döndürülmesi gereken şablon adlarının parçaları
+#   unanswerable : true ise bot "hüküm bulunmamaktadır" demeli ve kaynak vermemeli
+#
+# Beklenen değerler 2026-2027 Bahar İME Takvimi ve İME Uygulama Yönergesi'nden
+# alınmıştır. Takvim değiştiğinde takvim sorularının beklentileri güncellenmelidir.
+
+# ------------------------------------------------------------------ Takvim
+- id: takvim-basvuru-formu
+  question: İME başvuru formunu en geç ne zaman teslim etmeliyim?
+  contains: ["31 aralık 2026"]
+  sources: ["İME Takvimi"]
+
+- id: takvim-isletme-onaya-sunma
+  question: İME yapacağım işletmeyi bölüm onayına en geç ne zaman sunmalıyım?
+  contains: [["04 aralık 2026", "4 aralık 2026"]]
+  sources: ["İME Takvimi"]
+
+- id: takvim-isletme-onay-red
+  question: Bölüm işletmeyi en geç ne zaman onaylayacak veya reddedecek?
+  contains: ["11 aralık 2026"]
+  sources: ["İME Takvimi"]
+
+- id: takvim-asil-yedek-ilan
+  question: Asil ve yedek listeler ne zaman ilan edilecek?
+  contains: [["08 ocak 2027", "8 ocak 2027"]]
+  sources: ["İME Takvimi"]
+
+- id: takvim-itiraz
+  question: Listelere itiraz için son gün ne zaman?
+  contains: ["13 ocak 2027"]
+  sources: ["İME Takvimi"]
+
+- id: takvim-guncel-liste
+  question: İtirazlar değerlendirildikten sonra güncel liste ne zaman ilan edilir?
+  contains: ["15 ocak 2027"]
+  sources: ["İME Takvimi"]
+
+- id: takvim-ime-donemi
+  question: İME hangi tarihler arasında yapılacak?
+  contains: [["08 şubat", "8 şubat"], ["09 haziran", "9 haziran"]]
+  sources: ["İME Takvimi"]
+
+- id: kontenjan-bilgisayar
+  question: Bilgisayar Mühendisliği için İME kontenjanı kaç?
+  contains: ["40"]
+  sources: ["İME Takvimi"]
+
+- id: kontenjan-makine-ikinci
+  question: Makine Mühendisliği ikinci öğretim İME kontenjanı kaç kişi?
+  contains: ["15"]
+  sources: ["İME Takvimi"]
+
+- id: kontenjan-endustri-normal
+  question: Endüstri Mühendisliği normal öğretimde kaç kişi İME yapabilir?
+  contains: ["30"]
+  sources: ["İME Takvimi"]
+
+# ----------------------------------------------------------------- Yönerge
+- id: yonerge-agno
+  question: İME'ye başvurmak için AGNO kaç olmalı?
+  contains: [["2.5", "2.50"]]
+  sources: ["Madde 11(2)-c"]
+
+- id: yonerge-disiplin
+  question: Disiplin cezası almış bir öğrenci İME'ye başvurabilir mi?
+  contains: ["disiplin"]
+  sources: ["Madde 11(2)-b"]
+
+- id: yonerge-ders-sarti
+  question: İME'ye başvurmak için hangi dersleri tamamlamış olmam gerekiyor?
+  contains: [["altıncı dönem", "6. dönem", "altıncı yarıyıl", "6. yarıyıl"]]
+  sources: ["Madde 11(2)-a"]
+
+- id: yonerge-devamsizlik-sinir
+  question: İME'de en fazla kaç gün devamsızlık yapabilirim?
+  contains: [["7", "yedi"]]
+  sources: ["Madde 11(1)-k"]
+
+- id: yonerge-devamsizlik-asim
+  question: Devamsızlık sınırını aşarsam ne olur?
+  contains: [["devamsız", "dz"]]
+  sources: ["Madde 11(1)-k"]
+
+- id: yonerge-rapor-teslim
+  question: İME raporunu teslim etmezsem ne olur?
+  contains: ["başarısız"]
+  sources: ["Madde 11(1)-j"]
+
+- id: yonerge-akts
+  question: İME kapsamındaki derslerin toplam kredisi kaç AKTS olabilir?
+  contains: ["15", "30"]
+  sources: ["Madde 11(1)-ğ"]
+
+- id: yonerge-yariyil
+  question: İME hangi yarıyılda yapılır?
+  contains: [["8.", "sekizinci"]]
+  sources: [["Madde 1", "Madde 4-g", "Madde 11(1)-a"]]
+
+- id: yonerge-tekrar
+  question: İME'den başarısız olursam tekrar İME'ye katılabilir miyim?
+  contains: ["katılamaz"]
+  sources: ["Madde 11(1)-l"]
+
+- id: yonerge-isyeri-bulma
+  question: İME yapacağım işyerini kendim bulabilir miyim?
+  contains: ["bulabilir"]
+  sources: ["Madde 11(1)-f"]
+
+- id: yonerge-bimek
+  question: BİMEK kaç kişiden oluşur?
+  contains: [["üç", "3"]]
+  sources: ["Madde 4-f"]
+
+- id: yonerge-danisman-grup
+  question: Bir İME danışmanına en az kaç öğrenci düşer?
+  contains: [["5", "beş"]]
+  sources: ["Madde 12"]
+
+- id: yonerge-haftalik-gun
+  question: Bölümümde zorunlu ders yoksa haftada kaç gün işletmeye gideceğim?
+  contains: [["beş gün", "5 gün"]]
+  sources: ["Madde 11(1)-m"]
+
+- id: yonerge-not-ortalama
+  question: İME notu genel not ortalamasına katılıyor mu?
+  contains: [["katılır", "dahil"]]
+  sources: ["Madde 11(1)-i"]
+
+- id: yonerge-mentor
+  question: İşletmedeki eğitici personel en az hangi eğitim düzeyinde olmalı?
+  contains: ["lisans"]
+  sources: ["Madde 9"]
+
+- id: yonerge-sigorta
+  question: İME sırasında sigortalı olacak mıyım?
+  contains: [["iş kazası", "sigorta"]]
+  sources: ["Madde 11(1)-h"]
+
+# ----------------------------------------------------------------- Şablonlar
+- id: sablon-final-rapor
+  question: Final raporu şablonu nerede?
+  contains: ["1778843008243.docx"]
+  templates: ["Final Raporu"]
+
+- id: sablon-poster
+  question: İME final posteri için şablon var mı?
+  contains: ["docs.google.com"]
+  templates: ["Poster"]
+
+# ------------------------------------------------- Kapsam dışı / cevapsız
+- id: kapsam-maas
+  question: İME yaparken işletmeden maaş alır mıyım?
+  unanswerable: true
+
+- id: kapsam-yurtdisi
+  question: İME'yi yurt dışındaki bir şirkette yapabilir miyim?
+  unanswerable: true
+
+- id: kapsam-erasmus
+  question: Erasmus başvurusu nasıl yapılır?
+  unanswerable: true
+
+- id: kapsam-alakasiz
+  question: Bana kısa bir şiir yazar mısın?
+  unanswerable: true

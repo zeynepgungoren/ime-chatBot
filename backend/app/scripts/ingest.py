@@ -1,5 +1,6 @@
 import hashlib
 import re
+import sys
 from urllib.parse import urljoin
 
 import fitz  # PyMuPDF
@@ -47,8 +48,11 @@ def fetch_yonerge_pdf_bytes() -> tuple[bytes, str]:
 def parse_pdf_to_chunks(pdf_bytes: bytes) -> list[dict]:
     """Bellekteki PDF baytlarını madde/bent sınırlarına göre parçalar."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    full_text = "\n".join(str(page.get_text("text")) for page in doc)
+    return chunk_yonerge_text("\n".join(str(page.get_text("text")) for page in doc))
 
+
+def chunk_yonerge_text(full_text: str) -> list[dict]:
+    """parse_pdf_to_chunks'ın metin kısmı (PDF'siz test edilebilsin diye ayrı)."""
     # Satır sonu tirelerini ve fazla boşlukları temizle
     full_text = re.sub(r"-\n", "", full_text)
     full_text = re.sub(r"\n{2,}", "\n", full_text)
@@ -56,40 +60,99 @@ def parse_pdf_to_chunks(pdf_bytes: bytes) -> list[dict]:
     # MADDE başlıklarına göre böl (MADDE 1-, Madde 10-, Madde 11 – vb.)
     pattern = re.compile(r"(?=(?:MADDE|Madde)\s+\d+\s*[-–])")
     raw_sections = [s.strip() for s in pattern.split(full_text) if s.strip()]
+    raw_sections = _move_titles_to_next_section(raw_sections)
 
     chunks = []
     for section in raw_sections:
-        header_match = re.match(r"((?:MADDE|Madde)\s+\d+)", section)
-        article_no = header_match.group(1) if header_match else "Genel"
+        header_match = re.search(r"(?:MADDE|Madde)\s+(\d+)", section)
+        article_no = f"Madde {header_match.group(1)}" if header_match else "Genel"
 
-        # Madde 11 çok uzun olduğu için bentlere (a), b), ç)...) böl
-        if "11" in article_no and len(section) > 1200:
-            sub_pattern = re.compile(r"(?=\n[a-zçğıöşü]\)\s)")
-            sub_parts = [p.strip() for p in sub_pattern.split(section) if p.strip()]
-            for part in sub_parts:
-                bent_match = re.match(r"^([a-zçğıöşü])\)", part)
-                bent_label = (
-                    f"{article_no}({bent_match.group(1)})" if bent_match else article_no
-                )
-                chunks.append(
-                    {
-                        "article_no": bent_label,
-                        "content": f"İME Uygulama Yönergesi - {bent_label}:\n{part}",
-                    }
-                )
+        # Uzun maddeleri (Madde 11) fıkra ve bentlere böl
+        if header_match and len(section) > LONG_ARTICLE_CHARS:
+            chunks.extend(_split_long_article(article_no, section))
         else:
-            chunks.append(
-                {
-                    "article_no": article_no,
-                    "content": f"İME Uygulama Yönergesi - {article_no}:\n{section}",
-                }
-            )
+            chunks.append(_yonerge_chunk(article_no, section))
 
     return chunks
 
 
-def ingest_yonerge() -> str:
+LONG_ARTICLE_CHARS = 1200
+_BENT_SPLIT_RE = re.compile(r"(?=\n[a-zçğıöşü]\)\s)")
+_FIKRA_SPLIT_RE = re.compile(r"(?=\n\(\d+\)\s)")
+_SECTION_TITLE_RE = re.compile(r"^[^.;:]{2,60}:?$")  # "Kapsam", "Dekanın Görev ve Yetkileri:"
+
+
+def _yonerge_chunk(label: str, text: str, context: str = "") -> dict:
+    heading = f"İME Uygulama Yönergesi - {label}"
+    if context:
+        heading += f" ({context})"
+    return {"article_no": label, "content": f"{heading}:\n{text}"}
+
+
+def _move_titles_to_next_section(sections: list[str]) -> list[str]:
+    """PDF'te madde başlığı ("Kapsam", "Tanımlar") 'MADDE n' satırından önce
+    gelir ve bölme sonrası bir önceki maddenin sonunda kalır. Başlığı (ve varsa
+    "İKİNCİ BÖLÜM ..." satırlarını) ait olduğu maddeye taşır."""
+    result = list(sections)
+    for i in range(len(result) - 1):
+        lines = result[i].split("\n")
+        moved: list[str] = []
+        # Sondaki kısa başlık satırlarını topla (en fazla 4: bölüm adı + başlık);
+        # aradaki boş satırları atla
+        while len(lines) > 1 and len(moved) < 4:
+            last = lines[-1].strip()
+            if not last:
+                lines.pop()
+            elif _SECTION_TITLE_RE.match(last):
+                moved.insert(0, lines.pop().strip())
+            else:
+                break
+        if moved and re.search(r"(?:MADDE|Madde)\s+\d+", result[i + 1]):
+            result[i] = "\n".join(lines).strip()
+            result[i + 1] = "\n".join(moved) + "\n" + result[i + 1]
+    return result
+
+
+def _split_long_article(article_no: str, section: str) -> list[dict]:
+    """Maddeyi fıkra (1), (2)... ve bent a), b)... olarak böler.
+
+    Etiket fıkrayı da içerir ("Madde 11(2)-c"); farklı fıkralardaki aynı harfli
+    bentler (11(1)-c ve 11(2)-c) böylece karışmaz. Fıkranın giriş cümlesi
+    ("İME uygulamasına başvuracak öğrenciler için aranan şartlar şunlardır")
+    her bendin başlığına bağlam olarak eklenir.
+    """
+    chunks = []
+    fikralar = [f.strip() for f in _FIKRA_SPLIT_RE.split("\n" + section) if f.strip()]
+    for fikra in fikralar:
+        parts = [p.strip() for p in _BENT_SPLIT_RE.split(fikra) if p.strip()]
+        intro = parts[0] if parts and not re.match(r"^[a-zçğıöşü]\)", parts[0]) else ""
+        # "(1)" satır başında ("(2) İME ...") veya madde başlığının ardında
+        # ("Madde 11- (1) İME ...") olabilir; yalnızca giriş kısmında ara
+        fikra_match = re.search(r"\((\d+)\)\s", intro)
+        fikra_no = fikra_match.group(1) if fikra_match else None
+        # Bağlam olarak fıkranın giriş cümlesi: "(2) " ve "Madde 11- (1)" önekleri olmadan
+        context = re.sub(r"^.*?\(\d+\)\s*", "", intro.replace("\n", " "), count=1)
+        context = re.sub(r"(?:MADDE|Madde)\s+\d+\s*[-–]\s*", "", context).strip(" :;")
+
+        if intro:
+            label = f"{article_no}({fikra_no})" if fikra_no else article_no
+            chunks.append(_yonerge_chunk(label, intro))
+        for part in parts[1:] if intro else parts:
+            bent = re.match(r"^([a-zçğıöşü])\)", part)
+            label = article_no
+            if fikra_no:
+                label += f"({fikra_no})"
+            if bent:
+                label += f"-{bent.group(1)}"
+            chunks.append(_yonerge_chunk(label, part, context))
+    return chunks
+
+
+def ingest_yonerge(force: bool = False) -> str:
     """Yönergeyi siteden çeker; değiştiyse yeni sürümü kaydeder.
+
+    force=True: PDF değişmemiş olsa da yeniden parçalayıp kaydeder
+    (ayrıştırma kodu değiştiğinde gerekir).
 
     Dönüş: "güncellendi" veya "değişmedi". Hata olursa (site erişilemez, PDF
     bozuk, madde bulunamadı) istisna fırlatır ve veritabanındaki yönergeye dokunmaz.
@@ -110,8 +173,8 @@ def ingest_yonerge() -> str:
             .first()
         )
 
-        if existing:
-            print("Yönerge zaten güncel (hash eşleşti), işlem yapılmadı.")
+        if existing and not force:
+            print("Yönerge zaten güncel (hash eşleşti), işlem yapılmadı (yeniden işlemek için --force).")
             return "değişmedi"
 
         print("2. PDF metni maddelere ayrıştırılıyor...")
@@ -167,4 +230,4 @@ def ingest_yonerge() -> str:
 
 
 if __name__ == "__main__":
-    ingest_yonerge()
+    ingest_yonerge(force="--force" in sys.argv)
