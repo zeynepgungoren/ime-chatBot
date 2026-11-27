@@ -6,11 +6,13 @@ import fitz  # PyMuPDF
 import httpx
 from app.core.database import SessionLocal
 from app.models.document import Document, DocumentChunk
+from app.services.rag_service import get_embedding_model
 from bs4 import BeautifulSoup
-from sentence_transformers import SentenceTransformer
 from sqlalchemy.orm import Session
 
 IME_PAGE_URL = "https://ceng.balikesir.edu.tr/isletmede-mesleki-egitim"
+# Mevcut yönergeden 35 parça çıkıyor; bunun çok altı ayrıştırmanın bozulduğunu gösterir
+MIN_YONERGE_CHUNKS = 10
 
 
 def fetch_yonerge_pdf_bytes() -> tuple[bytes, str]:
@@ -37,6 +39,8 @@ def fetch_yonerge_pdf_bytes() -> tuple[bytes, str]:
 
         pdf_resp = client.get(pdf_url)
         pdf_resp.raise_for_status()
+        if not pdf_resp.content.startswith(b"%PDF"):
+            raise ValueError(f"İndirilen yönerge dosyası PDF değil: {pdf_url}")
         return pdf_resp.content, pdf_url
 
 
@@ -84,7 +88,12 @@ def parse_pdf_to_chunks(pdf_bytes: bytes) -> list[dict]:
     return chunks
 
 
-def ingest_yonerge():
+def ingest_yonerge() -> str:
+    """Yönergeyi siteden çeker; değiştiyse yeni sürümü kaydeder.
+
+    Dönüş: "güncellendi" veya "değişmedi". Hata olursa (site erişilemez, PDF
+    bozuk, madde bulunamadı) istisna fırlatır ve veritabanındaki yönergeye dokunmaz.
+    """
     print("1. İME web sayfasından yönerge PDF'i çekiliyor...")
     pdf_bytes, pdf_url = fetch_yonerge_pdf_bytes()
     file_hash = hashlib.sha256(pdf_bytes).hexdigest()
@@ -103,14 +112,20 @@ def ingest_yonerge():
 
         if existing:
             print("Yönerge zaten güncel (hash eşleşti), işlem yapılmadı.")
-            return
+            return "değişmedi"
 
         print("2. PDF metni maddelere ayrıştırılıyor...")
         chunks_data = parse_pdf_to_chunks(pdf_bytes)
         print(f"Toplam {len(chunks_data)} madde/bent parçası çıkarıldı.")
+        # Sayfa veya PDF biçimi değiştiyse elimizdeki çalışan yönergeyi bozma
+        if len(chunks_data) < MIN_YONERGE_CHUNKS:
+            raise ValueError(
+                f"Yönergeden yalnızca {len(chunks_data)} parça çıktı; PDF biçimi "
+                "değişmiş olabilir. Mevcut yönerge korunuyor."
+            )
 
         print("3. Embedding modeli (BAAI/bge-m3) yükleniyor ve vektörler üretiliyor...")
-        model = SentenceTransformer("BAAI/bge-m3")
+        model = get_embedding_model()  # API içinde zaten yüklüyse aynı model kullanılır
         texts = [c["content"] for c in chunks_data]
         embeddings = model.encode(texts, normalize_embeddings=True)
 
@@ -143,6 +158,7 @@ def ingest_yonerge():
 
         db.commit()
         print("4. Yönerge PDF'i ve vektör parçaları veritabanına başarıyla kaydedildi.")
+        return "güncellendi"
     except Exception:
         db.rollback()
         raise
