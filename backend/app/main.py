@@ -14,6 +14,8 @@ from app.services.rag_service import embed_query, generate_chat_response
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -81,6 +83,16 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 class ChatRequest(BaseModel):
     question: str
+
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    """Öğrenci arayüzü (sohbet + Sıkça Sorulan Sorular)."""
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/health")
