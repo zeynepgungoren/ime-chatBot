@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>İME Asistanı · Bilgisayar Mühendisliği</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">İME</span>
+      <div>
+        <h1>İME Asistanı</h1>
+        <p>Bilgisayar Mühendisliği · İşletmede Mesleki Eğitim</p>
+      </div>
+    </div>
+    <button id="faq-open" class="btn btn-outline" type="button" aria-haspopup="dialog">
+      Sıkça Sorulan Sorular
+    </button>
+  </header>
+
+  <main class="chat" aria-label="Sohbet">
+    <ol id="messages" class="messages" aria-live="polite">
+      <li class="msg bot welcome">
+        <div class="bubble">
+          <p>Merhaba! İME başvurusu, takvim, kontenjanlar, devamsızlık, raporlar ve şablonlar
+            hakkında sorularını yanıtlayabilirim.</p>
+          <p class="muted">Cevaplarım yalnızca resmi <strong>İME Uygulama Yönergesi</strong> ve
+            <strong>İME Takvimi</strong>'ne dayanır.</p>
+          <div class="examples" role="group" aria-label="Örnek sorular">
+            <button type="button" class="chip">Başvuru formunu en geç ne zaman teslim etmeliyim?</button>
+            <button type="button" class="chip">İME'ye başvurmak için AGNO kaç olmalı?</button>
+            <button type="button" class="chip">İME'de en fazla kaç gün devamsızlık yapabilirim?</button>
+            <button type="button" class="chip">Final raporu şablonu nerede?</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+  </main>
+
+  <form id="ask-form" class="composer" autocomplete="off">
+    <label for="question" class="sr-only">Sorunuz</label>
+    <textarea id="question" rows="1" maxlength="500" placeholder="İME ile ilgili sorunu yaz…" required></textarea>
+    <span id="counter" class="counter" aria-live="off">0/500</span>
+    <button id="send" class="btn btn-primary" type="submit">Gönder</button>
+  </form>
+  <p class="disclaimer">Bu asistan bilgilendirme amaçlıdır. Kesin karar ve özel durumlar için
+    Bölüm İME Komisyonu'na başvurun. Sorular anonim olarak kaydedilir.</p>
+
+  <div id="faq-panel" class="faq-panel" role="dialog" aria-modal="true" aria-labelledby="faq-title" hidden>
+    <div class="faq-sheet">
+      <header class="faq-head">
+        <h2 id="faq-title">Sıkça Sorulan Sorular</h2>
+        <button id="faq-close" class="btn btn-ghost" type="button" aria-label="Kapat">✕</button>
+      </header>
+      <div class="faq-tools">
+        <label for="faq-search" class="sr-only">SSS'de ara</label>
+        <input id="faq-search" type="search" placeholder="Sorularda ara…">
+        <div id="faq-filters" class="filters" role="group" aria-label="Kategori"></div>
+      </div>
+      <p id="faq-status" class="muted faq-status"></p>
+      <div id="faq-list" class="faq-list"></div>
+      <p class="muted faq-note">Liste öğrencilerin sorduğu sorulardan her gece güncellenir.</p>
+    </div>
+  </div>
+</body>
+</html>
