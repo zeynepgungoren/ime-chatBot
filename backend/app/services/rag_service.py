@@ -1,4 +1,5 @@
 import os
+import re
 from functools import lru_cache
 
 from app.models.document import Document, DocumentChunk, Template
@@ -11,9 +12,13 @@ Görevin, öğrencilerin İME ile ilgili sorularını YALNIZCA aşağıda sana v
 
 KESİN KURALLAR:
 1. SIFIR HALÜSİNASYON: Bağlamda yer almayan hiçbir bilgiyi uydurma, tahmin yürütme veya genel staj kurallarıyla karıştırma.
-2. KAYNAK GÖSTERİMİ: Cevabının içinde mutlaka dayandığın madde numarasını veya belge adını belirt (Örn: "İME Uygulama Yönergesi Madde 11(a) uyarınca...").
+2. KAYNAK GÖSTERİMİ: Her bağlam parçasının başında "[KAYNAK: ...]" etiketi vardır. Önce cevabı ver; cevabın EN SONUNA, dayandığın kaynağı tek bir parantez içinde, etiketteki adı aynen kullanarak yaz. Birden fazla kaynağa dayandıysan aralarına noktalı virgül koy. Kaynağı cümlenin başında veya ortasında ("... göre", "... uyarınca") tekrar etme. Yalnızca gerçekten dayandığın parçaların etiketini yaz; parça metninin içinde geçen başka madde numaralarını kaynak gösterme. "KAYNAK:" yazısını ve köşeli parantezi kullanma.
+   Örnek: "İME'ye başvurabilmek için AGNO'nuzun en az 2.50 olması gerekir. (İME Uygulama Yönergesi, Madde 11(c))"
+   Örnek: "Başvuru formunu en geç 31 Aralık 2026 tarihine kadar bölüme teslim etmelisiniz. (2026-2027 Bahar İME Takvimi)"
+   Bağlamda cevap yoksa (kural 3) kaynak yazma.
 3. KAPSAM DIŞI / BELİRSİZ DURUMLAR: Sorunun cevabı verilen bağlamda yoksa veya özel mazeret/istisna içeriyorsa kesinlikle yorum yapma; "Bu konuda İME yönergesinde açık bir hüküm bulunmamaktadır. Detaylı bilgi ve değerlendirme için Bilgisayar Mühendisliği İME Komisyonu ile iletişime geçmelisiniz." diyerek yönlendir.
-4. DİL VE ÜSLUP: Net, resmi, anlaşılır ve öğrenciye yol gösterici Türkçe kullan."""
+4. DİL VE ÜSLUP: Net, resmi, anlaşılır ve öğrenciye yol gösterici Türkçe kullan.
+5. ŞABLON VE BELGELER: Bağlamda İME web sayfasındaki şablon ve belgelerin listesi varsa ve soru bir form, rapor, poster veya sunum şablonuyla ilgiliyse, öğrenciye ilgili belgenin adını ve bağlantısını ver. Listede olmayan bir belge veya bağlantı uydurma."""
 
 
 @lru_cache(maxsize=1)
@@ -21,11 +26,23 @@ def get_embedding_model() -> SentenceTransformer:
     return SentenceTransformer("BAAI/bge-m3")
 
 
+def embed_query(query: str) -> list[float]:
+    return get_embedding_model().encode(query, normalize_embeddings=True).tolist()
+
+
+def get_groq_client() -> Groq:
+    return Groq(api_key=os.getenv("GROQ_API_KEY"))
+
+
+def get_groq_model() -> str:
+    return os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+
+
 def retrieve_relevant_chunks(
-    db: Session, query: str, top_k: int = 5
+    db: Session, query: str, top_k: int = 5, query_vec: list[float] | None = None
 ) -> list[DocumentChunk]:
-    model = get_embedding_model()
-    query_vec = model.encode(query, normalize_embeddings=True).tolist()
+    if query_vec is None:
+        query_vec = embed_query(query)
 
     results = (
         db.query(DocumentChunk)
@@ -38,29 +55,99 @@ def retrieve_relevant_chunks(
     return results
 
 
-def find_matching_templates(db: Session, query: str) -> list[dict]:
-    query_lower = query.lower()
-    templates = db.query(Template).all()
-    matched = []
+def _keyword_in_query(keyword: str, query_lower: str) -> bool:
+    """Anahtar kelimeyi kelime başında arar; Türkçe ekleri (raporu, protokolü) kabul eder."""
+    return re.search(rf"(?<!\w){re.escape(keyword)}", query_lower) is not None
 
-    for tpl in templates:
-        keywords = [
+
+def find_matching_templates(db: Session, query: str) -> list[dict]:
+    """Soruyla en çok anahtar kelimesi eşleşen şablon(lar)ı döndürür."""
+    query_lower = query.lower()
+    scored: list[tuple[int, Template]] = []
+
+    for tpl in db.query(Template).all():
+        keywords = {
             k.strip().lower() for k in (tpl.keywords or "").split(",") if k.strip()
-        ]
-        if any(kw in query_lower for kw in keywords):
-            matched.append(
-                {
-                    "id": tpl.id,
-                    "name": tpl.name,
-                    "file_path": tpl.file_path,
-                    "file_format": tpl.file_format,
-                }
-            )
+        }
+        score = sum(1 for kw in keywords if _keyword_in_query(kw, query_lower))
+        if score:
+            scored.append((score, tpl))
+
+    if not scored:
+        return []
+
+    # Yalnızca en yüksek skorlu şablonları döndür; "şablon" gibi ortak kelimeler
+    # tek başına tüm şablonları listelemesin.
+    best = max(score for score, _ in scored)
+    seen_paths: set[str] = set()
+    matched = []
+    for score, tpl in scored:
+        path = str(tpl.file_path)
+        if score != best or path in seen_paths:
+            continue
+        seen_paths.add(path)
+        matched.append(
+            {
+                "id": tpl.id,
+                "name": tpl.name,
+                "file_path": tpl.file_path,
+                "file_format": tpl.file_format,
+            }
+        )
     return matched
 
 
-def generate_chat_response(db: Session, question: str) -> dict:
-    chunks = retrieve_relevant_chunks(db, question, top_k=5)
+def _normalize_for_match(text: str) -> str:
+    """Kaynak eşleştirmesi için: Türkçe küçük harf, tüm tire türleri '-'."""
+    text = text.replace("İ", "i").replace("I", "ı").lower()
+    return re.sub(r"[‐-―−]", "-", text)
+
+
+def build_citation(chunk: DocumentChunk) -> tuple[str, str]:
+    """Parça için (cevapta gösterilecek kaynak adı, cevapta aranacak anahtar) döndürür.
+
+    Yönerge: ("İME Uygulama Yönergesi, Madde 11(a)", "Madde 11(a)")
+    Takvim:  ("2026-2027 Bahar İME Takvimi", "İME Takvimi")
+    """
+    doc = chunk.document
+    art_no = str(chunk.article_no or "").strip()
+
+    if doc.doc_type == "takvim":
+        content_upper = str(chunk.content).upper()
+        term = "Bahar " if "BAHAR" in content_upper else "Güz " if "GÜZ" in content_upper else ""
+        year = f"{doc.academic_year} " if doc.academic_year else ""
+        return f"{year}{term}İME Takvimi", "İME Takvimi"
+
+    # "MADDE 4" -> "Madde 4" (yönerge maddelerinde yazım birliği)
+    madde = re.sub(r"^MADDE\b", "Madde", art_no) or "Genel"
+    return f"{doc.title}, {madde}", madde
+
+
+def is_cited_in(match_key: str, answer: str) -> bool:
+    """match_key cevapta geçiyor mu? Boşluk/parantez farklarını yok sayar,
+    "Madde 1" ile "Madde 11"i karıştırmaz."""
+    tokens = re.findall(r"\w+", _normalize_for_match(match_key))
+    if not tokens:
+        return False
+    pattern = r"(?<!\w)" + r"\W*".join(map(re.escape, tokens)) + r"(?!\w)"
+    return re.search(pattern, _normalize_for_match(answer)) is not None
+
+
+def generate_chat_response(
+    db: Session, question: str, query_vec: list[float] | None = None
+) -> dict:
+    """API'nin döndürdüğü cevap: answer, sources, templates."""
+    result = answer_question(db, question, query_vec)
+    result.pop("source_document_ids")
+    return result
+
+
+def answer_question(
+    db: Session, question: str, query_vec: list[float] | None = None
+) -> dict:
+    """Cevap üretir. API alanlarına ek olarak cevabın dayandığı belgelerin
+    id'lerini (source_document_ids) döndürür; SSS bayatlık kontrolü bunu kullanır."""
+    chunks = retrieve_relevant_chunks(db, question, top_k=5, query_vec=query_vec)
     matched_templates = find_matching_templates(db, question)
 
     if not chunks:
@@ -68,23 +155,34 @@ def generate_chat_response(db: Session, question: str) -> dict:
             "answer": "Bilgi tabanında aktif bir İME dokümanı bulunamadı. Lütfen İME Komisyonu ile iletişime geçin.",
             "sources": [],
             "templates": matched_templates,
+            "source_document_ids": [],
         }
 
     context_blocks = []
-    sources = []
+    # kaynak adı -> (eşleştirme anahtarı, o kaynağa ait belge id'leri)
+    candidate_sources: dict[str, tuple[str, set[int]]] = {}
     for ch in chunks:
-        context_blocks.append(str(ch.content))
-        art_no = str(ch.article_no) if ch.article_no is not None else ""
-        if art_no and art_no not in sources:
-            sources.append(art_no)
+        # Model, kaynağı metnin içinden tahmin etmek yerine bu etiketi göstersin
+        citation, match_key = build_citation(ch)
+        context_blocks.append(f"[KAYNAK: {citation}]\n{ch.content}")
+        doc_id: int = ch.document_id  # type: ignore[assignment]
+        candidate_sources.setdefault(citation, (match_key, set()))[1].add(doc_id)
 
     context_text = "\n\n---\n\n".join(context_blocks)
 
-    client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-    model_name = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    # Eşleşen şablonları da modele ver; aksi halde model şablonun varlığını bilemez
+    if matched_templates:
+        template_lines = "\n".join(
+            f"- {t['name']} ({t['file_format']}): {t['file_path']}"
+            for t in matched_templates
+        )
+        context_text += (
+            "\n\n---\n\n[KAYNAK: İME web sayfası]\n"
+            f"İME web sayfasında yayımlanan şablon ve belgeler:\n{template_lines}"
+        )
 
-    completion = client.chat.completions.create(
-        model=model_name,
+    completion = get_groq_client().chat.completions.create(
+        model=get_groq_model(),
         temperature=0.1,  # Halüsinasyonu önlemek için düşük sıcaklık
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -97,8 +195,17 @@ def generate_chat_response(db: Session, question: str) -> dict:
 
     answer_text = completion.choices[0].message.content or ""
 
+    # Yalnızca cevapta gerçekten adı geçen kaynakları döndür
+    sources: list[str] = []
+    document_ids: set[int] = set()
+    for citation, (match_key, doc_ids) in candidate_sources.items():
+        if is_cited_in(match_key, answer_text):
+            sources.append(citation)
+            document_ids |= doc_ids
+
     return {
         "answer": answer_text,
         "sources": sources,
         "templates": matched_templates,
+        "source_document_ids": sorted(document_ids),
     }
