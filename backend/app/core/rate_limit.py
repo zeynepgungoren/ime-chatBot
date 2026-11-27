@@ -22,8 +22,12 @@ class SlidingWindowRateLimiter:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
 
-    def check(self, key: str) -> int | None:
-        """İstek kabul edilirse None, edilmezse kaç saniye sonra denenebileceğini döndürür."""
+    def check(self, key: str, record: bool = True) -> int | None:
+        """İstek kabul edilirse None, edilmezse kaç saniye sonra denenebileceğini döndürür.
+
+        record=False: yalnızca sınırın aşılıp aşılmadığına bakar, sayaca eklemez
+        (ör. yalnızca başarısız giriş denemelerini saymak için).
+        """
         if not self.windows:
             return None
         now = self.clock()
@@ -35,7 +39,8 @@ class SlidingWindowRateLimiter:
                 in_window = [t for t in hits if t > now - seconds]
                 if len(in_window) >= limit:
                     return max(1, int(in_window[0] + seconds - now) + 1)
-            hits.append(now)
+            if record:
+                hits.append(now)
             if len(self._hits) > 10_000:  # Bellek şişmesin: boşalmış anahtarları temizle
                 for k in [k for k, v in self._hits.items() if not v]:
                     del self._hits[k]

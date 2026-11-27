@@ -101,3 +101,16 @@ class Template(Base):
     file_path = Column(Text, nullable=False)  # Sunucudaki dosya yolu
     file_format = Column(String(20), nullable=False)  # 'DOCX', 'PDF', 'PPTX'
     keywords = Column(Text, nullable=True)  # 'protokol, sözleşme, imza'
+
+
+class NightlyRun(Base):
+    """Gece görevinin her çalıştırmasının raporu (yönetici ekranında gösterilir)."""
+
+    __tablename__ = "nightly_runs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    trigger = Column(String(20), nullable=False, default="zamanlayici")  # 'zamanlayici', 'elle'
+    started_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    finished_at = Column(DateTime, nullable=True)
+    report = Column(Text, nullable=True)  # Adım sonuçları (JSON)
+    has_error = Column(Boolean, nullable=False, default=False)

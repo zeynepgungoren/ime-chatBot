@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 from app.services.faq_service import (
-    _normalize_question,
+    normalize_question,
     categorize,
     is_publishable,
     is_stale,
@@ -41,7 +41,7 @@ def test_categorize_uses_primary_source():
 
 
 def test_normalize_question():
-    assert _normalize_question("İME'ye  başvuru?") == _normalize_question("ime ye başvuru")
+    assert normalize_question("İME'ye  başvuru?") == normalize_question("ime ye başvuru")
 
 
 def test_is_stale():

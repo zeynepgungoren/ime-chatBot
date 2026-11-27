@@ -12,10 +12,11 @@ from dotenv import load_dotenv
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env")
 
 import groq
-from app.core.database import SessionLocal
+from app.admin import router as admin_router
+from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import Template
-from app.scripts.nightly import run_nightly
+from app.scripts.nightly import NightlyAlreadyRunning, run_nightly
 from app.services.faq_service import list_faq, log_question
 from app.services.rag_service import embed_query, generate_chat_response
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
@@ -68,6 +69,8 @@ async def _nightly_loop() -> None:
         try:
             report = await asyncio.to_thread(run_nightly)
             logger.info("Gece görevi tamamlandı: %s", report)
+        except NightlyAlreadyRunning:
+            logger.info("Gece görevi zaten (elle) çalışıyor, bu tur atlandı")
         except Exception:
             logger.exception("Gece görevi başarısız")
 
@@ -120,14 +123,6 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 DbSession = Annotated[Session, Depends(get_db)]
 
 chat_rate_limiter = SlidingWindowRateLimiter(
@@ -161,6 +156,17 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 def index():
     """Öğrenci arayüzü (sohbet + Sıkça Sorulan Sorular)."""
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/admin", include_in_schema=False)
+def admin_page():
+    """Yönetici ekranı. Veriler /admin/api altından ADMIN_TOKEN ile alınır."""
+    if not os.getenv("ADMIN_TOKEN"):
+        raise HTTPException(status_code=404)
+    return FileResponse(STATIC_DIR / "admin.html")
+
+
+app.include_router(admin_router)
 
 
 # ------------------------------------------------------------------- API

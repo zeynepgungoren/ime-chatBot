@@ -33,6 +33,9 @@
 
 * { box-sizing: border-box; }
 
+/* display: flex/grid veren kurallar `hidden` özniteliğini ezmesin */
+[hidden] { display: none !important; }
+
 html, body { height: 100%; }
 
 body {

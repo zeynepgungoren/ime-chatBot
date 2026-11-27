@@ -81,7 +81,7 @@ def mask_personal_data(text: str) -> str:
     return _LONG_NUMBER_RE.sub("[gizlendi]", text)
 
 
-def _normalize_question(text: str) -> str:
+def normalize_question(text: str) -> str:
     text = text.replace("İ", "i").replace("I", "ı").lower()
     return " ".join(re.findall(r"\w+", text))
 
@@ -180,7 +180,7 @@ def _apply_answer(item: FaqItem, result: dict) -> None:
     item.updated_at = datetime.utcnow()
 
 
-def _current_state(db: Session) -> tuple[set[int], set[str]]:
+def current_state(db: Session) -> tuple[set[int], set[str]]:
     active_doc_ids = {d.id for d in db.query(Document.id).filter(Document.is_active.is_(True))}
     template_paths = {str(t.file_path) for t in db.query(Template.file_path)}
     return active_doc_ids, template_paths
@@ -195,7 +195,7 @@ def is_stale(item: FaqItem, active_doc_ids: set[int], template_paths: set[str]) 
 
 
 def _refresh_stale_items(db: Session, stats: dict) -> None:
-    active_doc_ids, template_paths = _current_state(db)
+    active_doc_ids, template_paths = current_state(db)
     for item in db.query(FaqItem).all():
         if not is_stale(item, active_doc_ids, template_paths):
             continue
@@ -218,9 +218,9 @@ def _find_matching_faq(db: Session, question: str, query_vec: list[float]) -> Fa
         .limit(MAX_DUPLICATE_CANDIDATES)
         .all()
     )
-    normalized = _normalize_question(question)
+    normalized = normalize_question(question)
     for c in candidates:
-        if _normalize_question(str(c.question)) == normalized:
+        if normalize_question(str(c.question)) == normalized:
             return c
     same = find_same_questions(question, [str(c.question) for c in candidates])
     return candidates[same[0]] if same else None
@@ -317,7 +317,7 @@ def list_faq(db: Session) -> list[dict]:
     Dayandığı belge değişmiş (bayat) başlıklar, gece görevi cevaplarını
     yenileyene kadar gösterilmez.
     """
-    active_doc_ids, template_paths = _current_state(db)
+    active_doc_ids, template_paths = current_state(db)
     items = (
         db.query(FaqItem)
         .filter(FaqItem.is_approved.is_(True))
