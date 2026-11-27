@@ -174,3 +174,38 @@
 - id: kapsam-alakasiz
   question: Bana kısa bir şiir yazar mısın?
   unanswerable: true
+
+# ------------------------------------------------ Takip soruları (geçmişli)
+# history: önceki soru-cevaplar; soru önce bağımsız hâle çevrilir
+- id: takip-kontenjan-makine
+  history:
+    - question: Bilgisayar Mühendisliği için İME kontenjanı kaç?
+      answer: Bilgisayar Mühendisliği için İME kontenjanı Normal Öğretimde 40 kişidir; ikinci öğretim kontenjanı yoktur. (2026-2027 Bahar İME Takvimi)
+  question: Peki Makine Mühendisliğinde?
+  contains: ["15"]
+  sources: ["İME Takvimi"]
+
+- id: takip-devamsizlik-asim
+  history:
+    - question: İME'de en fazla kaç gün devamsızlık yapabilirim?
+      answer: Toplam devamsızlık yedi (7) işgününü geçemez. (İME Uygulama Yönergesi, Madde 11(1)-k)
+  question: Bunu aşarsam ne olur?
+  contains: [["devamsız", "dz"]]
+  sources: ["Madde 11(1)-k"]
+
+- id: takip-itiraz
+  history:
+    - question: Asil ve yedek listeler ne zaman ilan edilecek?
+      answer: Asil ve yedek listeler 08 Ocak 2027 tarihinde ilan edilecektir. (2026-2027 Bahar İME Takvimi)
+  question: Peki itiraz için son gün ne zaman?
+  contains: ["13 ocak 2027"]
+  sources: ["İME Takvimi"]
+
+- id: takip-yeni-konu
+  # Önceki konudan bağımsız yeni soru bozulmadan cevaplanmalı
+  history:
+    - question: Bilgisayar Mühendisliği için İME kontenjanı kaç?
+      answer: Normal Öğretimde 40 kişidir. (2026-2027 Bahar İME Takvimi)
+  question: Final raporu şablonu nerede?
+  contains: ["1778843008243.docx"]
+  templates: ["Final Raporu"]

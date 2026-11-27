@@ -18,7 +18,7 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import Template
 from app.scripts.nightly import NightlyAlreadyRunning, run_nightly
 from app.services.faq_service import list_faq, log_question
-from app.services.rag_service import embed_query, generate_chat_response
+from app.services.rag_service import condense_question, embed_query, generate_chat_response
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -170,8 +170,15 @@ app.include_router(admin_router)
 
 
 # ------------------------------------------------------------------- API
+class HistoryTurn(BaseModel):
+    question: str = Field(max_length=MAX_QUESTION_CHARS)
+    answer: str = Field(max_length=4000)
+
+
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    # Takip soruları için son soru-cevaplar (eskiden yeniye); arayüz son 3'ü gönderir
+    history: list[HistoryTurn] = Field(default_factory=list, max_length=5)
 
 
 @app.get("/health")
@@ -185,8 +192,12 @@ def chat_endpoint(payload: ChatRequest, db: DbSession, background_tasks: Backgro
     if not question:
         raise HTTPException(status_code=400, detail="Soru metni boş olamaz.")
 
-    query_vec = embed_query(question)
     try:
+        # "Peki Makine'de?" gibi takip sorularını geçmişe bakarak bağımsız soruya
+        # çevir; arama, cevap ve kayıt bu hâliyle yapılır (geçmiş yoksa çağrı yok)
+        history = [t.model_dump() for t in payload.history]
+        question = condense_question(question, history)
+        query_vec = embed_query(question)
         result = generate_chat_response(db, question, query_vec=query_vec)
     except groq.RateLimitError:
         logger.warning("Groq kullanım sınırına ulaşıldı")

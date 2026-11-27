@@ -18,6 +18,9 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "embed_query", lambda q: [0.0] * 1024)
     monkeypatch.setattr(main, "generate_chat_response", lambda db, q, query_vec=None, **kw: dict(ANSWER))
     monkeypatch.setattr(main, "log_question", lambda *args, **kw: logged.append(args))
+    # Gerçek fonksiyon geçmiş yoksa dil modelini çağırmaz; geçmiş varsa testler taklit eder
+    monkeypatch.setattr(main, "condense_question",
+                        lambda q, h: q if not h else "Makine Mühendisliği için İME kontenjanı kaç?")
     monkeypatch.setattr(main, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
     main.app.dependency_overrides[main.get_db] = lambda: None
     c = TestClient(main.app)  # 'with' yok: gece zamanlayıcısı başlamaz
@@ -83,3 +86,37 @@ def test_security_headers_on_ui(client):
 def test_no_cors_for_foreign_origin_by_default(client):
     r = client.post("/chat", json={"question": "soru"}, headers={"Origin": "https://kotu.example"})
     assert "access-control-allow-origin" not in r.headers
+
+
+def test_follow_up_question_is_condensed_before_search_and_logging(client, monkeypatch):
+    searched = []
+    monkeypatch.setattr(main, "embed_query", lambda q: searched.append(q) or [0.0] * 1024)
+    history = [{"question": "Bilgisayar Mühendisliği için İME kontenjanı kaç?",
+                "answer": "Normal öğretimde 40 kişidir."}]
+    r = client.post("/chat", json={"question": "Peki Makine'de?", "history": history})
+    assert r.status_code == 200
+    assert searched == ["Makine Mühendisliği için İME kontenjanı kaç?"]
+    # SSS'ye "Peki Makine'de?" değil bağımsız hâli girer
+    assert client.logged[0][0] == "Makine Mühendisliği için İME kontenjanı kaç?"
+
+
+def test_question_without_history_is_not_rewritten(client, monkeypatch):
+    searched = []
+    monkeypatch.setattr(main, "embed_query", lambda q: searched.append(q) or [0.0] * 1024)
+    client.post("/chat", json={"question": "AGNO kaç olmalı?"})
+    assert searched == ["AGNO kaç olmalı?"]
+
+
+def test_history_is_limited(client):
+    turn = {"question": "s", "answer": "c"}
+    assert client.post("/chat", json={"question": "soru", "history": [turn] * 6}).status_code == 422
+
+
+def test_condense_question_skips_llm_without_history(monkeypatch):
+    from app.services import rag_service
+
+    def no_llm():
+        raise AssertionError("geçmiş yokken dil modeli çağrılmamalı")
+
+    monkeypatch.setattr(rag_service, "get_groq_client", no_llm)
+    assert rag_service.condense_question("AGNO kaç?", []) == "AGNO kaç?"

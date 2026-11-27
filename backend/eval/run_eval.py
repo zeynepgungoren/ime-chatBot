@@ -22,7 +22,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 from app.core.database import SessionLocal  # noqa: E402
-from app.services.rag_service import answer_question  # noqa: E402
+from app.services.rag_service import answer_question, condense_question  # noqa: E402
 
 QUESTIONS_FILE = Path(__file__).with_name("questions.yaml")
 NO_ANSWER_MARKER = "hüküm bulunmamaktadır"
@@ -87,7 +87,9 @@ def main() -> int:
     try:
         for i, case in enumerate(cases):
             try:
-                result = answer_question(db, case["question"])
+                # Takip sorusu: API'deki gibi önce bağımsız soruya çevrilir
+                question = condense_question(case["question"], case.get("history", []))
+                result = answer_question(db, question)
             except groq.RateLimitError as exc:
                 # Ücretsiz katmanda günlük token sınırı: kalanları atla, çökme
                 skipped = [c["id"] for c in cases[i:]]
@@ -98,6 +100,8 @@ def main() -> int:
             print(f"{mark} {case['id']}")
             if errors or verbose:
                 print(f"        S: {case['question']}")
+                if question != case["question"]:
+                    print(f"        Bağımsız hâli: {question}")
                 print(f"        C: {result['answer'].strip()}")
                 print(f"        Kaynak: {result['sources']}")
             for e in errors:

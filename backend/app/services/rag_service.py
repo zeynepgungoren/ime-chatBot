@@ -44,6 +44,43 @@ def get_groq_model() -> str:
     return os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 
+CONDENSE_PROMPT = """Bir öğrenci İME (İşletmede Mesleki Eğitim) asistanıyla konuşuyor.
+Sana önceki konuşma ve öğrencinin SON SORUSU verilecek.
+Son soru önceki konuşmaya dayanıyorsa ("peki ...?", "bunu aşarsam?", "ya ikinci öğretimde?"),
+onu önceki konuşmaya bakmadan da anlaşılacak, tek başına eksiksiz bir soruya çevir.
+Son soru zaten tek başına anlaşılıyorsa veya yeni bir konuysa onu AYNEN yaz.
+Soruyu cevaplama, yeni bilgi veya ayrıntı ekleme. Yalnızca soruyu yaz."""
+
+MAX_HISTORY_TURNS = 3
+MAX_HISTORY_ANSWER_CHARS = 400  # Geçmişteki cevaplar kırpılır (token tasarrufu)
+
+
+def condense_question(question: str, history: list[dict]) -> str:
+    """Takip sorusunu sohbet geçmişini kullanarak bağımsız bir soruya çevirir.
+
+    history: [{"question": ..., "answer": ...}, ...] (eskiden yeniye).
+    Geçmiş yoksa dil modeli çağrılmaz, soru aynen döner.
+    """
+    turns = history[-MAX_HISTORY_TURNS:]
+    if not turns:
+        return question
+    convo = "\n".join(
+        f"Öğrenci: {t['question']}\nAsistan: {t['answer'][:MAX_HISTORY_ANSWER_CHARS]}"
+        for t in turns
+    )
+    completion = get_groq_client().chat.completions.create(
+        model=get_groq_model(),
+        temperature=0,
+        messages=[
+            {"role": "system", "content": CONDENSE_PROMPT},
+            {"role": "user", "content": f"ÖNCEKİ KONUŞMA:\n{convo}\n\nSON SORU: {question}"},
+        ],
+    )
+    condensed = (completion.choices[0].message.content or "").strip().strip('"“”')
+    # Model boş veya aşırı uzun bir şey döndürürse orijinal soruyla devam et
+    return condensed if 0 < len(condensed) <= 500 else question
+
+
 def retrieve_relevant_chunks(
     db: Session, query: str, top_k: int = 5, query_vec: list[float] | None = None
 ) -> list[DocumentChunk]:
