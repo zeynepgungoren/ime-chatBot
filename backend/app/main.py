@@ -1,11 +1,18 @@
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
 from app.core.database import SessionLocal
-from app.models.document import FaqItem, Template
-from app.services.rag_service import generate_chat_response
+from app.models.document import Template
+from app.scripts.nightly import run_nightly
+from app.services.faq_service import list_faq, log_question
+from app.services.rag_service import embed_query, generate_chat_response
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -14,7 +21,43 @@ from sqlalchemy.orm import Session
 env_path = Path(__file__).resolve().parents[2] / ".env"
 load_dotenv(dotenv_path=env_path)
 
-app = FastAPI(title="BAÜN CENG İME Asistanı API", version="1.0.0")
+logger = logging.getLogger("uvicorn.error")
+
+# Gece görevinin (belge güncelleme + SSS) çalıştığı saat (yerel saat). .env ile
+# değiştirilebilir; NIGHTLY_JOBS_ENABLED=false zamanlayıcıyı kapatır.
+NIGHTLY_JOB_HOUR = int(os.getenv("NIGHTLY_JOB_HOUR", "3"))
+NIGHTLY_JOBS_ENABLED = os.getenv("NIGHTLY_JOBS_ENABLED", "true").lower() != "false"
+
+
+def _seconds_until(hour: int) -> float:
+    now = datetime.now()
+    next_run = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if next_run <= now:
+        next_run += timedelta(days=1)
+    return (next_run - now).total_seconds()
+
+
+async def _nightly_loop() -> None:
+    while True:
+        await asyncio.sleep(_seconds_until(NIGHTLY_JOB_HOUR))
+        try:
+            report = await asyncio.to_thread(run_nightly)
+            logger.info("Gece görevi tamamlandı: %s", report)
+        except Exception:
+            logger.exception("Gece görevi başarısız")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    task = asyncio.create_task(_nightly_loop()) if NIGHTLY_JOBS_ENABLED else None
+    yield
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title="BAÜN CENG İME Asistanı API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -46,11 +89,18 @@ def health_check():
 
 
 @app.post("/chat")
-def chat_endpoint(payload: ChatRequest, db: DbSession):
+def chat_endpoint(payload: ChatRequest, db: DbSession, background_tasks: BackgroundTasks):
     question = payload.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Soru metni boş olamaz.")
-    return generate_chat_response(db, question)
+
+    query_vec = embed_query(question)
+    result = generate_chat_response(db, question, query_vec=query_vec)
+
+    # Soru kaydı cevap gönderildikten sonra arka planda yapılır; kullanıcı beklemez.
+    # SSS listesi bu kayıtlardan gece görevinde derlenir.
+    background_tasks.add_task(log_question, question, result, query_vec)
+    return result
 
 
 @app.get("/documents")
@@ -68,15 +118,7 @@ def list_templates(db: DbSession):
 
 
 @app.get("/faq")
-def list_faq(db: DbSession):
-    items = db.query(FaqItem).filter(FaqItem.is_approved.is_(True)).all()
-    return [
-        {
-            "id": f.id,
-            "category": f.category,
-            "question": f.question,
-            "answer": f.answer,
-            "reference_article": f.reference_article,
-        }
-        for f in items
-    ]
+def faq_endpoint(db: DbSession):
+    """Sıkça Sorulan Sorular: herkese açık, anonim; en çok sorulan en üstte.
+    Her gece güncellenir (yeni sorular gün içinde değil, ertesi gün görünür)."""
+    return list_faq(db)
