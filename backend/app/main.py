@@ -6,31 +6,54 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
+from dotenv import load_dotenv
+
+# Kök dizindeki .env dosyasını, ayarları okuyan modüllerden önce yükle
+load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env")
+
+import groq
 from app.core.database import SessionLocal
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import Template
 from app.scripts.nightly import run_nightly
 from app.services.faq_service import list_faq, log_question
 from app.services.rag_service import embed_query, generate_chat_response
-from dotenv import load_dotenv
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-
-# Kök dizindeki .env dosyasını açıkça yükle
-env_path = Path(__file__).resolve().parents[2] / ".env"
-load_dotenv(dotenv_path=env_path)
 
 logger = logging.getLogger("uvicorn.error")
 
-# Gece görevinin (belge güncelleme + SSS) çalıştığı saat (yerel saat). .env ile
-# değiştirilebilir; NIGHTLY_JOBS_ENABLED=false zamanlayıcıyı kapatır.
-NIGHTLY_JOB_HOUR = int(os.getenv("NIGHTLY_JOB_HOUR", "3"))
+
+def _env_int(name: str, default: int) -> int:
+    return int(os.getenv(name, str(default)))
+
+
+# ------------------------------------------------------------------- ayarlar
+# Gece görevinin (belge güncelleme + SSS) çalıştığı saat (yerel saat);
+# NIGHTLY_JOBS_ENABLED=false zamanlayıcıyı kapatır.
+NIGHTLY_JOB_HOUR = _env_int("NIGHTLY_JOB_HOUR", 3)
 NIGHTLY_JOBS_ENABLED = os.getenv("NIGHTLY_JOBS_ENABLED", "true").lower() != "false"
 
+# IP başına soru sınırı (0 = sınırsız). Groq'un ücretsiz katmanı günde ~75 soruya
+# yetecek token verdiği için tek kişinin kotayı tüketmesini engeller.
+RATE_LIMIT_PER_MINUTE = _env_int("RATE_LIMIT_PER_MINUTE", 6)
+RATE_LIMIT_PER_DAY = _env_int("RATE_LIMIT_PER_DAY", 60)
 
+# Arayüz aynı adresten sunulduğu için CORS gerekmez. Başka bir alan adından
+# çağrılacaksa virgülle ayırarak yazılır: ALLOWED_ORIGINS=https://ime.ornek.edu.tr
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
+# /docs (Swagger) geliştirme için açık; yayında ENABLE_API_DOCS=false yapılmalı
+ENABLE_API_DOCS = os.getenv("ENABLE_API_DOCS", "true").lower() != "false"
+
+MAX_QUESTION_CHARS = 500
+
+
+# ------------------------------------------------------------- gece görevi
 def _seconds_until(hour: int) -> float:
     now = datetime.now()
     next_run = now.replace(hour=hour, minute=0, second=0, microsecond=0)
@@ -59,15 +82,42 @@ async def lifespan(_: FastAPI):
             await task
 
 
-app = FastAPI(title="BAÜN CENG İME Asistanı API", version="1.0.0", lifespan=lifespan)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+# --------------------------------------------------------------- uygulama
+app = FastAPI(
+    title="BAÜN CENG İME Asistanı API",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if ENABLE_API_DOCS else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if ENABLE_API_DOCS else None,
 )
+
+if ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
+
+# Arayüz yalnızca kendi dosyalarını ve kendi API'sini kullanır
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    # Swagger (/docs) dış CDN'den yüklendiği için CSP yalnızca bizim sayfalara
+    if not request.url.path.startswith(("/docs", "/openapi.json")):
+        response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    return response
 
 
 def get_db():
@@ -80,11 +130,29 @@ def get_db():
 
 DbSession = Annotated[Session, Depends(get_db)]
 
+chat_rate_limiter = SlidingWindowRateLimiter(
+    [(60, RATE_LIMIT_PER_MINUTE), (24 * 3600, RATE_LIMIT_PER_DAY)]
+)
 
-class ChatRequest(BaseModel):
-    question: str
+
+def client_ip(request: Request) -> str:
+    # Not: Bir ters vekil (nginx vb.) arkasında çalışırken gerçek IP
+    # X-Forwarded-For'dan, yalnızca güvenilen vekil için okunmalıdır.
+    return request.client.host if request.client else "bilinmiyor"
 
 
+def enforce_chat_rate_limit(request: Request) -> None:
+    retry_after = chat_rate_limiter.check(client_ip(request))
+    if retry_after is not None:
+        minutes = max(1, round(retry_after / 60))
+        raise HTTPException(
+            status_code=429,
+            detail=f"Çok sık soru gönderildi. Lütfen yaklaşık {minutes} dakika sonra tekrar deneyin.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+# -------------------------------------------------------------- arayüz
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -95,19 +163,38 @@ def index():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+# ------------------------------------------------------------------- API
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
 
 
-@app.post("/chat")
+@app.post("/chat", dependencies=[Depends(enforce_chat_rate_limit)])
 def chat_endpoint(payload: ChatRequest, db: DbSession, background_tasks: BackgroundTasks):
     question = payload.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Soru metni boş olamaz.")
 
     query_vec = embed_query(question)
-    result = generate_chat_response(db, question, query_vec=query_vec)
+    try:
+        result = generate_chat_response(db, question, query_vec=query_vec)
+    except groq.RateLimitError:
+        logger.warning("Groq kullanım sınırına ulaşıldı")
+        raise HTTPException(
+            status_code=503,
+            detail="Asistan şu anda yoğun (günlük kullanım sınırına ulaşıldı). "
+            "Lütfen daha sonra tekrar deneyin.",
+        ) from None
+    except groq.APIError:
+        logger.exception("Groq isteği başarısız")
+        raise HTTPException(
+            status_code=503,
+            detail="Asistan şu anda yanıt veremiyor. Lütfen birkaç dakika sonra tekrar deneyin.",
+        ) from None
 
     # Soru kaydı cevap gönderildikten sonra arka planda yapılır; kullanıcı beklemez.
     # SSS listesi bu kayıtlardan gece görevinde derlenir.
