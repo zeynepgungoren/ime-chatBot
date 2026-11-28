@@ -172,6 +172,17 @@
   contains: ["docs.google.com"]
   templates: ["Poster"]
 
+# Yönerge ve takvimin kendisi (PDF bağlantısı)
+- id: belge-yonerge-pdf
+  question: İME yönergesinin PDF'ine nereden ulaşabilirim?
+  contains: ["baunwebapi.balikesir.edu.tr/uploads"]
+  templates: ["Yönerge"]
+
+- id: belge-takvim-link
+  question: İME takviminin linkini atar mısın?
+  contains: ["baunwebapi.balikesir.edu.tr/uploads"]
+  templates: ["Takvim"]
+
 # ------------------------------------------------- Kapsam dışı / cevapsız
 - id: kapsam-maas
   question: İME yaparken işletmeden maaş alır mıyım?

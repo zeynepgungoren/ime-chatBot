@@ -181,8 +181,11 @@ def _apply_answer(item: FaqItem, result: dict) -> None:
 
 
 def current_state(db: Session) -> tuple[set[int], set[str]]:
-    active_doc_ids = {d.id for d in db.query(Document.id).filter(Document.is_active.is_(True))}
+    active_docs = db.query(Document.id, Document.source_url).filter(Document.is_active.is_(True)).all()
+    active_doc_ids = {d.id for d in active_docs}
+    # Cevaplardaki bağlantılar: şablonlar ve güncel yönerge/takvim PDF'leri
     template_paths = {str(t.file_path) for t in db.query(Template.file_path)}
+    template_paths |= {str(d.source_url) for d in active_docs if d.source_url}
     return active_doc_ids, template_paths
 
 

@@ -77,6 +77,36 @@ def check(case: dict, result: dict) -> list[str]:
     return errors
 
 
+MAX_MINUTE_WAITS = 5
+
+
+def _wait_seconds(exc: groq.RateLimitError) -> float | None:
+    """Dakikalık sınırda beklenecek süre; günlük sınırda None (beklemek boşuna)."""
+    if "per day" in exc.message:
+        return None
+    try:
+        return min(float(exc.response.headers.get("retry-after", "20")), 90.0) + 1
+    except ValueError:
+        return 21.0
+
+
+def _ask_with_minute_retry(db, case: dict) -> tuple[str, dict]:
+    """Soruyu cevaplatır. Dakikalık token sınırında bekleyip yeniden dener;
+    günlük sınırda hatayı yukarı iletir (test orada durur)."""
+    for attempt in range(MAX_MINUTE_WAITS + 1):
+        try:
+            # Takip sorusu: API'deki gibi önce bağımsız soruya çevrilir
+            question = condense_question(case["question"], case.get("history", []))
+            return question, answer_question(db, question)
+        except groq.RateLimitError as exc:
+            wait = _wait_seconds(exc)
+            if wait is None or attempt == MAX_MINUTE_WAITS:
+                raise
+            print(f"        (dakikalık Groq sınırı, {wait:.0f} sn bekleniyor)", flush=True)
+            time.sleep(wait)
+    raise AssertionError("ulaşılamaz")
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     verbose = "--verbose" in sys.argv
@@ -91,13 +121,11 @@ def main() -> int:
     try:
         for i, case in enumerate(cases):
             try:
-                # Takip sorusu: API'deki gibi önce bağımsız soruya çevrilir
-                question = condense_question(case["question"], case.get("history", []))
-                result = answer_question(db, question)
+                question, result = _ask_with_minute_retry(db, case)
             except groq.RateLimitError as exc:
                 # Ücretsiz katmanda günlük token sınırı: kalanları atla, çökme
                 skipped = [c["id"] for c in cases[i:]]
-                print(f"\nGroq sınırına ulaşıldı, {len(skipped)} soru atlandı: {exc.message[:160]}")
+                print(f"\nGroq günlük sınırına ulaşıldı, {len(skipped)} soru atlandı: {exc.message[:160]}")
                 break
             errors = check(case, result)
             mark = "GEÇTİ " if not errors else "KALDI "

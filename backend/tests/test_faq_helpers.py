@@ -137,3 +137,9 @@ def test_suggest_faq_filters_hidden_stale_and_far_items(monkeypatch):
     assert [s["id"] for s in faq.suggest_faq(db, [0.0])] == [1, 3, 4]
     rows[:] = []
     assert faq.suggest_faq(db, [0.0]) == []
+
+
+def test_is_stale_accepts_current_document_links():
+    item = SimpleNamespace(source_document_ids=[], answer="Yönerge: https://x/yonerge-v2.pdf")
+    assert not is_stale(item, {6}, {"https://x/yonerge-v2.pdf"})
+    assert is_stale(item, {6}, {"https://x/yonerge-v1.pdf"})  # yönerge değişti
