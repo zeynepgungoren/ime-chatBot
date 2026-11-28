@@ -4,6 +4,8 @@ Kullanım (backend klasöründen):
     python -m eval.run_eval                 # bütün sorular
     python -m eval.run_eval yonerge-agno    # yalnızca belirtilen id'ler
     python -m eval.run_eval --verbose       # geçen soruların cevaplarını da yaz
+    python -m eval.run_eval --wait-daily    # günlük Groq kotası dolarsa açılmasını bekle
+    python -m eval.run_eval --prefix sss-pdf-   # yalnızca bu önekle başlayan id'ler
 
 Gerçek veritabanını ve Groq'u kullanır. Cevap fonksiyonunu doğrudan çağırdığı
 için test soruları soru kaydına (question_logs) ve SSS'ye girmez.
@@ -80,39 +82,59 @@ def check(case: dict, result: dict) -> list[str]:
 MAX_MINUTE_WAITS = 5
 
 
-def _wait_seconds(exc: groq.RateLimitError) -> float | None:
-    """Dakikalık sınırda beklenecek süre; günlük sınırda None (beklemek boşuna)."""
-    if "per day" in exc.message:
-        return None
+MAX_DAILY_WAIT_SECONDS = 3600  # tek seferde en fazla bu kadar beklenir, sonra yeniden denenir
+
+
+def _groq_retry_seconds(exc: groq.RateLimitError) -> float:
+    """Groq'un "Please try again in 26m22.4s" önerisi (yoksa retry-after başlığı)."""
+    match = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", exc.message)
+    if match and any(match.groups()):
+        h, m, s = (float(g) if g else 0.0 for g in match.groups())
+        return h * 3600 + m * 60 + s
     try:
-        return min(float(exc.response.headers.get("retry-after", "20")), 90.0) + 1
+        return float(exc.response.headers.get("retry-after", "20"))
     except ValueError:
-        return 21.0
+        return 20.0
 
 
-def _ask_with_minute_retry(db, case: dict) -> tuple[str, dict]:
-    """Soruyu cevaplatır. Dakikalık token sınırında bekleyip yeniden dener;
-    günlük sınırda hatayı yukarı iletir (test orada durur)."""
-    for attempt in range(MAX_MINUTE_WAITS + 1):
+def _wait_seconds(exc: groq.RateLimitError, wait_daily: bool) -> float | None:
+    """Beklenecek süre. Günlük sınırda yalnızca wait_daily ise beklenir; yoksa None."""
+    if "per day" in exc.message:
+        return min(_groq_retry_seconds(exc), MAX_DAILY_WAIT_SECONDS) + 5 if wait_daily else None
+    return min(_groq_retry_seconds(exc), 90.0) + 1
+
+
+def _ask_with_retry(db, case: dict, wait_daily: bool) -> tuple[str, dict]:
+    """Soruyu cevaplatır. Dakikalık token sınırında bekleyip yeniden dener.
+    Günlük sınırda wait_daily ise kota açılana kadar bekler (Groq kotayı dakika
+    dakika geri doldurur); değilse hatayı yukarı iletir ve test orada durur."""
+    minute_waits = 0
+    while True:
         try:
             # Takip sorusu: API'deki gibi önce bağımsız soruya çevrilir
             question = condense_question(case["question"], case.get("history", []))
             return question, answer_question(db, question)
         except groq.RateLimitError as exc:
-            wait = _wait_seconds(exc)
-            if wait is None or attempt == MAX_MINUTE_WAITS:
+            daily = "per day" in exc.message
+            wait = _wait_seconds(exc, wait_daily)
+            if wait is None or (not daily and minute_waits == MAX_MINUTE_WAITS):
                 raise
-            print(f"        (dakikalık Groq sınırı, {wait:.0f} sn bekleniyor)", flush=True)
+            minute_waits += 0 if daily else 1
+            kind = "günlük" if daily else "dakikalık"
+            until = time.strftime("%H:%M", time.localtime(time.time() + wait))
+            print(f"        ({kind} Groq sınırı, {wait / 60:.0f} dk bekleniyor, ~{until})", flush=True)
             time.sleep(wait)
-    raise AssertionError("ulaşılamaz")
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    argv = sys.argv[1:]
+    prefix = argv[argv.index("--prefix") + 1] if "--prefix" in argv else None
+    args = [a for a in argv if not a.startswith("--") and a != prefix]
     verbose = "--verbose" in sys.argv
+    wait_daily = "--wait-daily" in sys.argv
     cases = yaml.safe_load(QUESTIONS_FILE.read_text(encoding="utf-8"))
-    if args:
-        cases = [c for c in cases if c["id"] in args]
+    if args or prefix:
+        cases = [c for c in cases if c["id"] in args or (prefix and c["id"].startswith(prefix))]
 
     db = SessionLocal()
     failed: list[str] = []
@@ -121,7 +143,7 @@ def main() -> int:
     try:
         for i, case in enumerate(cases):
             try:
-                question, result = _ask_with_minute_retry(db, case)
+                question, result = _ask_with_retry(db, case, wait_daily)
             except groq.RateLimitError as exc:
                 # Ücretsiz katmanda günlük token sınırı: kalanları atla, çökme
                 skipped = [c["id"] for c in cases[i:]]

@@ -234,3 +234,89 @@
   question: Final raporu şablonu nerede?
   contains: ["1778843008243.docx"]
   templates: ["Final Raporu"]
+
+# ------------------------------------- BAUN İME Sık Sorulan Sorular (PDF)
+# Kaynak: https://baunwebapi.balikesir.edu.tr/uploads/1765445344295.pdf
+# Sorular PDF'teki gibidir; beklentiler PDF'in cevaplarından alınmıştır.
+
+- id: sss-pdf-01-ime-nedir
+  question: İME (7+1) nedir?
+  contains: [["8.", "sekizinci"], "işletme"]
+  sources: [["Madde 1", "Madde 4-g", "Madde 11"]]
+
+- id: sss-pdf-02-donem
+  question: İME hangi dönemde yapılır?
+  contains: ["bahar"]
+
+- id: sss-pdf-03-kimler-basvurur
+  question: Kimler İME'ye başvurabilir?
+  contains: [["2.5", "2.50"], "disiplin", "staj"]
+
+- id: sss-pdf-04-isletmeyi-kim-bulur
+  question: İşletmeyi kim buluyor?
+  contains: ["kendi", "protokol"]
+  sources: ["Madde 11(1)-f"]
+
+# PDF "Hayır" diyor; yönergede ücretle ilgili hüküm olmadığı için bot bilerek
+# "hüküm bulunmamaktadır" deyip komisyona yönlendirir (bkz. kapsam-maas)
+- id: sss-pdf-05-maas
+  question: İşveren öğrenciye maaş ödemek zorunda mı?
+  unanswerable: true
+
+# Bot önceden "Evet, işveren sigortalamak zorundadır" diyordu (yanlış)
+- id: sss-pdf-06-isveren-sigorta
+  question: İşveren öğrenciyi sigortalamak zorunda mı?
+  contains: [["hayır", "zorunda değil", "yükümlülük verilmemiş", "yükümlülüğü bulunma"], "dekan"]
+  not_contains: ["evet"]
+  sources: [["Madde 6", "Madde 11(1)-h"]]
+
+- id: sss-pdf-07-devamsizlik
+  question: Devamsızlık hakkı kaç gündür?
+  contains: [["7", "yedi"]]
+  sources: ["Madde 11(1)-k"]
+
+- id: sss-pdf-08-izinli-gunler
+  question: İME sırasında hangi günlerde izinli sayılırım?
+  contains: ["ara sınav", "mazeret sınav", "resmi tatil", "ders"]
+  sources: ["Madde 11(1)-k"]
+
+- id: sss-pdf-09-rapor-teslim
+  question: İME sırasında rapor teslim etmezsem ne olur?
+  contains: ["başarısız"]
+  sources: ["Madde 11(1)-j"]
+
+- id: sss-pdf-10-tekrar
+  question: İME'de başarısız olursam tekrar yapabilir miyim?
+  contains: [["hayır", "katılamaz", "yapılamaz", "yapamaz"], "bahar"]
+  sources: ["Madde 11(1)-l"]
+
+- id: sss-pdf-11-zorunlu-ders
+  question: Zorunlu dersim varsa nasıl olacak?
+  contains: [["bir gün", "1 gün"]]
+  sources: ["Madde 11(1)-m"]
+
+- id: sss-pdf-12-isletme-takip
+  question: İşletme öğrenciyi takip etmek zorunda mı?
+  contains: [["eğitici personel", "mentör", "mentor"], "devam"]
+  sources: [["Madde 9", "Madde 10"]]
+
+- id: sss-pdf-13-kontenjan-bildirimi
+  question: İşveren öğrenci sayısını nasıl bildirir?
+  contains: ["dekanlı"]
+  sources: ["Madde 9"]
+
+- id: sss-pdf-14-yer-bulamazsam
+  question: İME için yeterli yer bulamazsam ne yapmalıyım?
+  contains: ["bimek"]
+
+# PDF'teki zamanlama (kabul formu onayından sonra) yönergede yazmıyor;
+# yalnızca işlemleri Dekanlığın yürüttüğü beklenir
+- id: sss-pdf-15-sigorta-zamani
+  question: Sigorta ne zaman yapılır?
+  contains: ["dekan"]
+  sources: ["Madde 6"]
+
+- id: sss-pdf-16-danisman
+  question: İME danışmanı kimdir?
+  contains: [["denetle", "takip", "kontrol"], "not"]
+  sources: ["Madde 8"]
