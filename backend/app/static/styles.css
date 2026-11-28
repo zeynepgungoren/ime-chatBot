@@ -192,3 +192,10 @@ body {
   .btn-outline { padding: 8px 10px; font-size: 13px; }
   .composer { width: calc(100% - 16px); }
 }
+
+/* Asistan yanıt veremediğinde gösterilen benzer SSS başlıkları */
+.bubble .notice { color: var(--muted); }
+.suggestions { margin-top: 6px; border-top: 1px solid var(--border); }
+.suggestions .faq-item:last-child { border-bottom: 0; }
+.suggestions .faq-item summary { padding: 10px 0; }
+.suggestions .faq-a { padding-bottom: 8px; }

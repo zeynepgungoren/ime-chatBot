@@ -373,19 +373,70 @@ def list_faq(db: Session) -> list[dict]:
         .all()
     )
     return [
-        {
-            "id": f.id,
-            "category": f.category,
-            "question": f.question,
-            "answer": f.answer,
-            "sources": str(f.reference_article).split(SOURCE_SEPARATOR)
-            if f.reference_article
-            else [],
-            "ask_count": f.ask_count,
-            "last_asked_at": f.last_asked_at,
-            "updated_at": f.updated_at,
-            "is_manual": bool(f.is_manual),
-        }
+        _public_faq_dict(f)
         for f in items
-        if f.is_manual or not is_stale(f, active_doc_ids, template_paths)
+        if _is_publicly_visible(f, active_doc_ids, template_paths)
     ]
+
+
+def _is_publicly_visible(item: FaqItem, active_doc_ids: set[int], template_paths: set[str]) -> bool:
+    return bool(item.is_manual) or not is_stale(item, active_doc_ids, template_paths)
+
+
+def _public_faq_dict(f: FaqItem) -> dict:
+    return {
+        "id": f.id,
+        "category": f.category,
+        "question": f.question,
+        "answer": f.answer,
+        "sources": str(f.reference_article).split(SOURCE_SEPARATOR) if f.reference_article else [],
+        "ask_count": f.ask_count,
+        "last_asked_at": f.last_asked_at,
+        "updated_at": f.updated_at,
+        "is_manual": bool(f.is_manual),
+    }
+
+
+# ------------------------------------------- /chat yedeği: dil modeli yokken öneri
+
+# Ölçüm (bge-m3, gerçek SSS): aynı anlamlı sorular 0.66-0.90, ilgisiz sorular
+# ("yemekhane", "merhaba", "staj defteri") en fazla 0.47 verdi.
+SUGGESTION_MIN_SIMILARITY = 0.60
+# En iyi eşleşmeden bu kadar geride kalan başlıklar gösterilmez (gürültüyü keser)
+SUGGESTION_MAX_GAP = 0.15
+MAX_SUGGESTIONS = 3
+
+
+def suggest_faq(db: Session, query_vec: list[float]) -> list[dict]:
+    """Soruya benzeyen, öğrenci listesinde görünen SSS başlıkları (en benzer önce).
+
+    Dil modeli (Groq) yanıt veremediğinde kullanılır. O durumda iki sorunun aynı
+    olup olmadığına karar verilemez; yalnızca embedding benzerliği vardır ve bu
+    yanıltabilir ("İME ne zaman bitiyor?" başvuru tarihi başlığına 0.82 verdi).
+    Bu yüzden sonuçlar cevap olarak değil, öğrencinin seçeceği öneriler olarak sunulur.
+    """
+    distance = FaqItem.question_embedding.cosine_distance(query_vec)
+    rows = (
+        db.query(FaqItem, distance)
+        .filter(FaqItem.is_approved.is_(True), distance <= 1 - SUGGESTION_MIN_SIMILARITY)
+        .order_by(distance)
+        .limit(MAX_SUGGESTIONS * 3)  # bayat olanlar elenince yine de yeterince kalsın
+        .all()
+    )
+    if not rows:
+        return []
+    active_doc_ids, template_paths = current_state(db)
+    suggestions: list[dict] = []
+    best_similarity = None
+    for item, dist in rows:
+        if not _is_publicly_visible(item, active_doc_ids, template_paths):
+            continue
+        similarity = 1 - float(dist)
+        if best_similarity is None:
+            best_similarity = similarity
+        elif best_similarity - similarity > SUGGESTION_MAX_GAP:
+            break
+        suggestions.append(_public_faq_dict(item))
+        if len(suggestions) == MAX_SUGGESTIONS:
+            break
+    return suggestions

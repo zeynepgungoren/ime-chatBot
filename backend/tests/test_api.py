@@ -22,9 +22,12 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "condense_question",
                         lambda q, h: q if not h else "Makine Mühendisliği için İME kontenjanı kaç?")
     monkeypatch.setattr(main, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
+    suggested_for = []  # suggest_faq'a gelen vektörler; varsayılan: öneri yok
+    monkeypatch.setattr(main, "suggest_faq", lambda db, vec: suggested_for.append(vec) or [])
     main.app.dependency_overrides[main.get_db] = lambda: None
     c = TestClient(main.app)  # 'with' yok: gece zamanlayıcısı başlamaz
     c.logged = logged
+    c.suggested_for = suggested_for
     yield c
     main.app.dependency_overrides.clear()
 
@@ -134,3 +137,60 @@ def test_ui_files_are_revalidated():
     assert client.get("/static/admin.js", headers={"If-None-Match": etag}).status_code == 304
     assert client.get("/").headers["cache-control"] == "no-cache"
     assert "cache-control" not in client.get("/health").headers
+
+
+SUGGESTION = {"id": 7, "category": "Takvim", "question": "İME başvuru tarihi ne zaman?",
+              "answer": "31 Aralık 2026", "sources": [], "ask_count": 3,
+              "last_asked_at": None, "updated_at": None, "is_manual": False}
+
+
+def test_groq_failure_suggests_similar_faq(client, monkeypatch):
+    def boom(*a, **kw):
+        raise _groq_error(groq.RateLimitError, 429)
+
+    monkeypatch.setattr(main, "generate_chat_response", boom)
+    monkeypatch.setattr(main, "suggest_faq", lambda db, vec: [SUGGESTION])
+    r = client.post("/chat", json={"question": "başvuru ne zaman"})
+    assert r.status_code == 503  # cevap verilmedi; öneriler cevap yerine geçmez
+    body = r.json()
+    assert body["suggestions"] == [SUGGESTION]
+    assert "benzeyen" in body["detail"]
+    assert not client.logged
+
+
+def test_groq_connection_error_also_suggests(client, monkeypatch):
+    def boom(*a, **kw):
+        raise groq.APIConnectionError(request=httpx.Request("POST", "https://api.groq.com"))
+
+    monkeypatch.setattr(main, "generate_chat_response", boom)
+    r = client.post("/chat", json={"question": "soru"})
+    assert r.status_code == 503
+    assert r.json()["suggestions"] == []
+    assert "yanıt veremiyor" in r.json()["detail"]
+    assert len(client.suggested_for) == 1
+
+
+def test_follow_up_failing_to_condense_searches_last_question(client, monkeypatch):
+    embedded = []
+
+    def condense_fails(q, h):
+        raise _groq_error(groq.RateLimitError, 429)
+
+    monkeypatch.setattr(main, "condense_question", condense_fails)
+    monkeypatch.setattr(main, "embed_query", lambda q: embedded.append(q) or [0.0] * 1024)
+    history = [{"question": "Bilgisayar Müh. kontenjanı kaç?", "answer": "40"}]
+    r = client.post("/chat", json={"question": "Peki Makine'de?", "history": history})
+    assert r.status_code == 503
+    assert embedded == ["Peki Makine'de?"]  # geçmiş birleştirilemedi; yalnızca son soru
+
+
+def test_database_outage_returns_friendly_503(client, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    def db_down(*a, **kw):
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(main, "generate_chat_response", db_down)
+    r = client.post("/chat", json={"question": "soru"})
+    assert r.status_code == 503
+    assert r.json() == {"detail": "Sistem şu anda kullanılamıyor. Lütfen birkaç dakika sonra tekrar deneyin."}
