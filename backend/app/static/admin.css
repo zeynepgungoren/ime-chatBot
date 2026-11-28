@@ -49,3 +49,41 @@ td.when { white-space: nowrap; color: var(--muted); }
 .run { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
 .run.error { border-color: var(--danger); }
 .run pre { margin: 8px 0 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Soru-cevap kayıtları */
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
+.filters input, .filters select {
+  font: inherit; font-size: 14px; padding: 7px 10px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--bg); color: inherit;
+}
+.filters input { flex: 1 1 220px; }
+.log-list { display: flex; flex-direction: column; }
+.log { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.log .meta { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.log .when { margin-right: 6px; }
+.log-q { font-weight: 600; }
+.log-a, .faq-a { margin: 4px 0 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sources { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.link-btn {
+  font: inherit; font-size: 12px; background: none; border: 0; padding: 0; margin-left: 6px;
+  color: var(--primary); cursor: pointer; text-decoration: underline;
+}
+#q-more { margin-top: 12px; }
+
+/* SSS düzenleme */
+.faq-body { flex: 1; min-width: 0; }
+.faq-actions { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.faq-edit { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.faq-edit label { font-size: 13px; font-weight: 600; }
+.faq-edit textarea {
+  font: inherit; font-size: 14px; padding: 8px 10px; border-radius: 10px; resize: vertical;
+  border: 1px solid var(--border); background: var(--bg); color: inherit;
+}
+.faq-edit .actions { display: flex; gap: 6px; }
+.faq-row.highlight { background: var(--primary-soft); transition: background .3s; }
+.tag.ok { background: color-mix(in srgb, #12805c 15%, transparent); color: #12805c; }
+@media (prefers-color-scheme: dark) { .tag.ok { color: #4cc79b; } }
+@media (max-width: 640px) {
+  .faq-row { flex-direction: column; }
+  .faq-actions { flex-direction: row; flex-wrap: wrap; }
+}

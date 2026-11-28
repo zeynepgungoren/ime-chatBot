@@ -17,13 +17,15 @@ from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import Template
 from app.scripts.nightly import NightlyAlreadyRunning, run_nightly
-from app.services.faq_service import list_faq, log_question
+from app.services.faq_service import list_faq, log_question, suggest_faq
 from app.services.rag_service import condense_question, embed_query, generate_chat_response
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger("uvicorn.error")
@@ -120,7 +122,22 @@ async def security_headers(request: Request, call_next):
     # Swagger (/docs) dış CDN'den yüklendiği için CSP yalnızca bizim sayfalara
     if not request.url.path.startswith(("/docs", "/openapi.json")):
         response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    # Arayüz dosyaları her açılışta sunucuya sorulur (değişmediyse 304 döner).
+    # Aksi hâlde tarayıcı güncellemeden sonra eski JS'yi yeni HTML ile kullanabiliyor.
+    if request.url.path in ("/", "/admin") or request.url.path.startswith("/static/"):
+        response.headers.setdefault("Cache-Control", "no-cache")
     return response
+
+
+@app.exception_handler(OperationalError)
+async def database_unavailable(_: Request, exc: OperationalError):
+    """Veritabanına ulaşılamazsa ham 500 yerine anlaşılır bir mesaj döner.
+    Belgeler de SSS de veritabanında olduğu için bu durumda yedek cevap yoktur."""
+    logger.error("Veritabanına ulaşılamadı: %s", exc.orig or exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Sistem şu anda kullanılamıyor. Lütfen birkaç dakika sonra tekrar deneyin."},
+    )
 
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -192,6 +209,7 @@ def chat_endpoint(payload: ChatRequest, db: DbSession, background_tasks: Backgro
     if not question:
         raise HTTPException(status_code=400, detail="Soru metni boş olamaz.")
 
+    query_vec: list[float] | None = None
     try:
         # "Peki Makine'de?" gibi takip sorularını geçmişe bakarak bağımsız soruya
         # çevir; arama, cevap ve kayıt bu hâliyle yapılır (geçmiş yoksa çağrı yok)
@@ -199,24 +217,49 @@ def chat_endpoint(payload: ChatRequest, db: DbSession, background_tasks: Backgro
         question = condense_question(question, history)
         query_vec = embed_query(question)
         result = generate_chat_response(db, question, query_vec=query_vec)
-    except groq.RateLimitError:
-        logger.warning("Groq kullanım sınırına ulaşıldı")
-        raise HTTPException(
-            status_code=503,
-            detail="Asistan şu anda yoğun (günlük kullanım sınırına ulaşıldı). "
-            "Lütfen daha sonra tekrar deneyin.",
-        ) from None
-    except groq.APIError:
-        logger.exception("Groq isteği başarısız")
-        raise HTTPException(
-            status_code=503,
-            detail="Asistan şu anda yanıt veremiyor. Lütfen birkaç dakika sonra tekrar deneyin.",
-        ) from None
+    except groq.APIError as exc:
+        rate_limited = isinstance(exc, groq.RateLimitError)
+        if rate_limited:
+            logger.warning("Groq kullanım sınırına ulaşıldı")
+        else:
+            logger.exception("Groq isteği başarısız")
+        return llm_unavailable_response(db, question, query_vec, rate_limited)
 
     # Soru kaydı cevap gönderildikten sonra arka planda yapılır; kullanıcı beklemez.
     # SSS listesi bu kayıtlardan gece görevinde derlenir.
     background_tasks.add_task(log_question, question, result, query_vec)
     return result
+
+
+def llm_unavailable_response(
+    db: Session, question: str, query_vec: list[float] | None, rate_limited: bool
+) -> JSONResponse:
+    """Dil modeli yanıt veremediğinde soruya benzeyen SSS başlıklarını önerir.
+
+    Öneriler cevap yerine geçmez: dil modeli olmadan iki sorunun aynı olup olmadığı
+    bilinemez, öğrenci başlığın kendi sorusu olup olmadığına kendisi bakar.
+    Bu sorular kaydedilmez (cevaplanan/cevaplanamayan istatistiğini bozmasın).
+    Takip sorusu çevrilemediyse yalnızca son soru aranır.
+    """
+    if query_vec is None:
+        query_vec = embed_query(question)
+    suggestions = suggest_faq(db, query_vec)
+    if suggestions:
+        detail = (
+            "Asistan şu anda yanıt veremiyor. Sorunuza benzeyen sıkça sorulan sorular "
+            "aşağıda; sorunuzla aynıysa cevabına bakabilirsiniz."
+        )
+    elif rate_limited:
+        detail = (
+            "Asistan şu anda yoğun (günlük kullanım sınırına ulaşıldı). "
+            "Lütfen daha sonra tekrar deneyin."
+        )
+    else:
+        detail = "Asistan şu anda yanıt veremiyor. Lütfen birkaç dakika sonra tekrar deneyin."
+    return JSONResponse(
+        status_code=503,
+        content=jsonable_encoder({"detail": detail, "suggestions": suggestions}),
+    )
 
 
 @app.get("/documents")

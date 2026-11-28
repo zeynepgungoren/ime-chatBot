@@ -38,3 +38,33 @@ def test_is_cited_in_does_not_confuse_numbers():
 def test_keyword_in_query_matches_word_prefix_only():
     assert _keyword_in_query("rapor", "final raporu nerede")  # Türkçe ek
     assert not _keyword_in_query("imza", "kimza")  # kelime ortası
+
+
+LINKS = [
+    {"id": "belge-6", "name": "İME Uygulama Yönergesi", "file_path": "https://x/yonerge.pdf",
+     "file_format": "PDF", "doc_type": "yonerge"},
+    {"id": "belge-5", "name": "İME Takvimi", "file_path": "https://x/takvim.pdf",
+     "file_format": "PDF", "doc_type": "takvim"},
+]
+
+
+def _requested(question):
+    from app.services.rag_service import find_requested_documents
+
+    return [d["file_path"] for d in find_requested_documents(question, LINKS)]
+
+
+def test_requested_documents_when_link_is_asked():
+    assert _requested("İME yönergesinin PDF'i nerede?") == ["https://x/yonerge.pdf"]
+    assert _requested("Yönerge linkini atar mısın") == ["https://x/yonerge.pdf"]
+    assert _requested("takvimi nereden indirebilirim") == ["https://x/takvim.pdf"]
+    assert _requested("yönerge ve takvim bağlantıları") == ["https://x/yonerge.pdf", "https://x/takvim.pdf"]
+    # "doc_type" iç alandır, karta gitmez
+    from app.services.rag_service import find_requested_documents
+    assert "doc_type" not in find_requested_documents("yönerge pdf", LINKS)[0]
+
+
+def test_no_document_card_for_ordinary_questions():
+    assert _requested("Takvime göre başvuru ne zaman?") == []
+    assert _requested("Yönergeye göre devamsızlık sınırı kaç gün?") == []
+    assert _requested("final raporu şablonu nerede?") == []  # belge adı geçmiyor

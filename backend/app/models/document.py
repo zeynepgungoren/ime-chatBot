@@ -66,6 +66,10 @@ class FaqItem(Base):
     question_embedding = Column(Vector(1024), nullable=True)
     ask_count = Column(Integer, default=1, nullable=False)  # Bu başlığa düşen soru sayısı
     is_approved = Column(Boolean, default=False, nullable=False)  # False: listede gizli
+    # True: cevabı yönetici yazdı. Gece görevi bu cevabı yeniden üretmez ve başlığı
+    # silmez; dayandığı belge değişirse yalnızca "gözden geçirilmeli" diye işaretlenir.
+    is_manual = Column(Boolean, default=False, nullable=False)
+    edited_at = Column(DateTime, nullable=True)  # Yöneticinin cevabı son kaydettiği zaman
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow)  # Cevabın son üretildiği zaman
     last_asked_at = Column(DateTime, nullable=True)

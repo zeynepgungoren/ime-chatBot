@@ -181,8 +181,11 @@ def _apply_answer(item: FaqItem, result: dict) -> None:
 
 
 def current_state(db: Session) -> tuple[set[int], set[str]]:
-    active_doc_ids = {d.id for d in db.query(Document.id).filter(Document.is_active.is_(True))}
+    active_docs = db.query(Document.id, Document.source_url).filter(Document.is_active.is_(True)).all()
+    active_doc_ids = {d.id for d in active_docs}
+    # Cevaplardaki bağlantılar: şablonlar ve güncel yönerge/takvim PDF'leri
     template_paths = {str(t.file_path) for t in db.query(Template.file_path)}
+    template_paths |= {str(d.source_url) for d in active_docs if d.source_url}
     return active_doc_ids, template_paths
 
 
@@ -198,6 +201,10 @@ def _refresh_stale_items(db: Session, stats: dict) -> None:
     active_doc_ids, template_paths = current_state(db)
     for item in db.query(FaqItem).all():
         if not is_stale(item, active_doc_ids, template_paths):
+            continue
+        if item.is_manual:
+            # Yöneticinin cevabı ezilmez; yönetici ekranında "gözden geçirilmeli" görünür
+            stats["needs_review"] += 1
             continue
         result = answer_question(db, str(item.question), list(item.question_embedding))
         if is_publishable(result["answer"], result["sources"], result["templates"]):
@@ -293,7 +300,7 @@ def _recount(db: Session) -> None:
 def rebuild_faq() -> dict:
     """SSS'yi günceller: bayat cevapları yeniler, yeni soruları başlıklara dağıtır,
     sayıları yeniden hesaplar. Gece görevi ve elle çalıştırma için."""
-    stats = {"refreshed": 0, "removed": 0, "processed_logs": 0, "new_items": 0}
+    stats = {"refreshed": 0, "removed": 0, "processed_logs": 0, "new_items": 0, "needs_review": 0}
     db = SessionLocal()
     try:
         _refresh_stale_items(db, stats)
@@ -308,6 +315,49 @@ def rebuild_faq() -> dict:
     return stats
 
 
+# ------------------------------------------------------- yönetici: elle cevap
+
+
+def current_versions_of(db: Session, doc_ids: list[int]) -> list[int]:
+    """Verilen belgelerin türlerindeki (yönerge, takvim) güncel aktif belgeler.
+
+    Yönetici cevabı kaydettiğinde cevabın "hangi belge sürümüne göre doğrulandığı"
+    bu listeyle tutulur; o belgeler de değişince başlık yeniden gözden geçirilmeli olur.
+    """
+    if not doc_ids:
+        return []
+    doc_types = {t for (t,) in db.query(Document.doc_type).filter(Document.id.in_(doc_ids))}
+    if not doc_types:
+        return []
+    return sorted(
+        d.id
+        for d in db.query(Document.id).filter(
+            Document.doc_type.in_(doc_types), Document.is_active.is_(True)
+        )
+    )
+
+
+def set_manual_answer(db: Session, item: FaqItem, answer: str) -> None:
+    """Yöneticinin yazdığı cevabı kaydeder. Gece görevi bu cevaba dokunmaz."""
+    item.answer = answer
+    item.is_manual = True
+    item.edited_at = datetime.utcnow()
+    item.updated_at = item.edited_at
+    item.source_document_ids = current_versions_of(db, list(item.source_document_ids or [])) or None
+
+
+def restore_bot_answer(db: Session, item: FaqItem) -> bool:
+    """Yönetici cevabını bırakıp cevabı güncel belgelerden yeniden üretir.
+    Güncel belgelerle cevap üretilemiyorsa hiçbir şeyi değiştirmez ve False döner."""
+    result = answer_question(db, str(item.question), list(item.question_embedding))
+    if not is_publishable(result["answer"], result["sources"], result["templates"]):
+        return False
+    _apply_answer(item, result)
+    item.is_manual = False
+    item.edited_at = None
+    return True
+
+
 # ---------------------------------------------------------------- /faq: liste
 
 
@@ -315,7 +365,8 @@ def list_faq(db: Session) -> list[dict]:
     """Herkese açık SSS: en çok sorulandan aza, eşitlikte en son sorulana göre.
 
     Dayandığı belge değişmiş (bayat) başlıklar, gece görevi cevaplarını
-    yenileyene kadar gösterilmez.
+    yenileyene kadar gösterilmez. Yöneticinin yazdığı cevaplar bu durumda da
+    görünür kalır (yönetici ekranında gözden geçirilmesi istenir).
     """
     active_doc_ids, template_paths = current_state(db)
     items = (
@@ -325,18 +376,72 @@ def list_faq(db: Session) -> list[dict]:
         .all()
     )
     return [
-        {
-            "id": f.id,
-            "category": f.category,
-            "question": f.question,
-            "answer": f.answer,
-            "sources": str(f.reference_article).split(SOURCE_SEPARATOR)
-            if f.reference_article
-            else [],
-            "ask_count": f.ask_count,
-            "last_asked_at": f.last_asked_at,
-            "updated_at": f.updated_at,
-        }
+        _public_faq_dict(f)
         for f in items
-        if not is_stale(f, active_doc_ids, template_paths)
+        if _is_publicly_visible(f, active_doc_ids, template_paths)
     ]
+
+
+def _is_publicly_visible(item: FaqItem, active_doc_ids: set[int], template_paths: set[str]) -> bool:
+    return bool(item.is_manual) or not is_stale(item, active_doc_ids, template_paths)
+
+
+def _public_faq_dict(f: FaqItem) -> dict:
+    return {
+        "id": f.id,
+        "category": f.category,
+        "question": f.question,
+        "answer": f.answer,
+        "sources": str(f.reference_article).split(SOURCE_SEPARATOR) if f.reference_article else [],
+        "ask_count": f.ask_count,
+        "last_asked_at": f.last_asked_at,
+        "updated_at": f.updated_at,
+        "is_manual": bool(f.is_manual),
+    }
+
+
+# ------------------------------------------- /chat yedeği: dil modeli yokken öneri
+
+# Ölçüm (bge-m3, gerçek SSS): aynı anlamlı sorular 0.66-0.90, ilgisiz sorular
+# ("yemekhane", "merhaba", "staj defteri") en fazla 0.47 verdi.
+SUGGESTION_MIN_SIMILARITY = 0.60
+# Ek başlık yalnızca en iyi eşleşmeyle neredeyse berabereyse gösterilir. Ölçüm (21
+# gerçek soru): ikinci sıradaki başlık hiçbir soruda doğru değildi; doğru eşleşme
+# ikinciden 0.07-0.33 öndeydi ("AGNO kaç olmalı?": ortalama not 0.76, başvuru tarihi 0.69).
+SUGGESTION_MAX_GAP = 0.05
+MAX_SUGGESTIONS = 3
+
+
+def suggest_faq(db: Session, query_vec: list[float]) -> list[dict]:
+    """Soruya benzeyen, öğrenci listesinde görünen SSS başlıkları (en benzer önce).
+
+    Dil modeli (Groq) yanıt veremediğinde kullanılır. O durumda iki sorunun aynı
+    olup olmadığına karar verilemez; yalnızca embedding benzerliği vardır ve bu
+    yanıltabilir ("İME ne zaman bitiyor?" başvuru tarihi başlığına 0.82 verdi).
+    Bu yüzden sonuçlar cevap olarak değil, öğrencinin seçeceği öneriler olarak sunulur.
+    """
+    distance = FaqItem.question_embedding.cosine_distance(query_vec)
+    rows = (
+        db.query(FaqItem, distance)
+        .filter(FaqItem.is_approved.is_(True), distance <= 1 - SUGGESTION_MIN_SIMILARITY)
+        .order_by(distance)
+        .limit(MAX_SUGGESTIONS * 3)  # bayat olanlar elenince yine de yeterince kalsın
+        .all()
+    )
+    if not rows:
+        return []
+    active_doc_ids, template_paths = current_state(db)
+    suggestions: list[dict] = []
+    best_similarity = None
+    for item, dist in rows:
+        if not _is_publicly_visible(item, active_doc_ids, template_paths):
+            continue
+        similarity = 1 - float(dist)
+        if best_similarity is None:
+            best_similarity = similarity
+        elif best_similarity - similarity > SUGGESTION_MAX_GAP:
+            break
+        suggestions.append(_public_faq_dict(item))
+        if len(suggestions) == MAX_SUGGESTIONS:
+            break
+    return suggestions

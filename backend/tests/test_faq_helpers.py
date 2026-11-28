@@ -52,3 +52,94 @@ def test_is_stale():
     tpl_item = SimpleNamespace(source_document_ids=None, answer="İndirin: https://x/rapor.docx.")
     assert not is_stale(tpl_item, set(), {"https://x/rapor.docx"})
     assert is_stale(tpl_item, set(), {"https://x/yeni-rapor.docx"})  # bağlantı kalktı
+
+
+class _FakeDb:
+    """_refresh_stale_items için yeterli kadar Session taklidi."""
+
+    def __init__(self, items):
+        self.items = items
+        self.deleted = []
+
+    def query(self, _model):
+        return SimpleNamespace(all=lambda: list(self.items))
+
+    def delete(self, item):
+        self.deleted.append(item)
+
+    def flush(self):
+        pass
+
+
+def test_refresh_keeps_manual_answers(monkeypatch):
+    import app.services.faq_service as faq
+
+    manual = SimpleNamespace(
+        is_manual=True, answer="Yönetici cevabı", source_document_ids=[1],
+        question="Soru A", question_embedding=[0.1],
+    )
+    bot = SimpleNamespace(
+        is_manual=False, answer="Eski bot cevabı", source_document_ids=[1],
+        question="Soru B", question_embedding=[0.2],
+    )
+    db = _FakeDb([manual, bot])
+    asked = []
+    monkeypatch.setattr(faq, "current_state", lambda _db: ({2}, set()))  # belge 1 pasif
+    monkeypatch.setattr(faq, "answer_question", lambda _db, q, _v: asked.append(q) or {
+        "answer": "Kaynak yok", "sources": [], "templates": [], "source_document_ids": [],
+    })
+    stats = {"refreshed": 0, "removed": 0, "needs_review": 0}
+
+    faq._refresh_stale_items(db, stats)
+
+    # Yönetici cevabı ne yeniden üretilir ne silinir; yalnızca sayılır
+    assert manual.answer == "Yönetici cevabı" and manual not in db.deleted
+    assert asked == ["Soru B"]
+    assert db.deleted == [bot]
+    assert stats == {"refreshed": 0, "removed": 1, "needs_review": 1}
+
+
+def test_suggest_faq_filters_hidden_stale_and_far_items(monkeypatch):
+    import app.services.faq_service as faq
+
+    def item(i, stale=False, manual=False):
+        return SimpleNamespace(
+            id=i, category="Takvim", question=f"Soru {i}", answer="Cevap", reference_article=None,
+            ask_count=1, last_asked_at=None, updated_at=None, is_manual=manual,
+            source_document_ids=[99] if stale else [1],
+        )
+
+    # (başlık, kosinüs uzaklığı); veritabanı en yakından uzağa sıralı döndürür
+    rows = [
+        (item(1), 0.10),                          # 0.90
+        (item(2, stale=True), 0.11),              # bayat bot cevabı: gösterilmez
+        (item(3, stale=True, manual=True), 0.13), # 0.87, bayat ama yönetici cevabı: gösterilir
+        (item(4), 0.17),                          # 0.83: en iyiden 0.07 geride, kesilir
+        (item(5), 0.18),
+    ]
+
+    class Query:
+        def filter(self, *a):
+            return self
+
+        def order_by(self, *a):
+            return self
+
+        def limit(self, *a):
+            return self
+
+        def all(self):
+            return rows
+
+    db = SimpleNamespace(query=lambda *a: Query())
+    monkeypatch.setattr(faq, "current_state", lambda _db: ({1}, set()))
+
+    assert [s["id"] for s in faq.suggest_faq(db, [0.0])] == [1, 3]
+    rows[:] = []
+    assert faq.suggest_faq(db, [0.0]) == []
+
+
+def test_is_stale_accepts_current_document_links():
+    item = SimpleNamespace(source_document_ids=[], answer="Yönerge: https://x/yonerge-v2.pdf")
+    assert not is_stale(item, {6}, {"https://x/yonerge-v2.pdf"})
+    assert is_stale(item, {6}, {"https://x/yonerge-v1.pdf"})  # yönerge değişti

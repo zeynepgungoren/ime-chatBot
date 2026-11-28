@@ -82,6 +82,20 @@ function templatesHtml(templates) {
   return `<div class="templates" aria-label="İlgili belgeler">${items}</div>`;
 }
 
+/** Asistan yanıt veremediğinde gösterilen benzer SSS başlıkları (açılır soru-cevap). */
+function suggestionsHtml(suggestions) {
+  if (!suggestions.length) return "";
+  const items = suggestions.map((f) => `
+    <details class="faq-item">
+      <summary><span class="faq-q">${escapeHtml(f.question)}</span></summary>
+      <div class="faq-a">
+        ${f.is_manual ? '<span class="badge">Yetkili cevabı</span>' : ""}
+        ${renderRichText(f.answer)}
+      </div>
+    </details>`).join("");
+  return `<div class="suggestions" aria-label="Benzer sıkça sorulan sorular">${items}</div>`;
+}
+
 function errorText(status) {
   if (status === 429) return "Çok sık soru gönderildi. Lütfen biraz bekleyip tekrar deneyin.";
   if (status === 503) return "Asistan şu anda yoğun. Lütfen birkaç dakika sonra tekrar deneyin.";
@@ -101,11 +115,14 @@ async function ask(question) {
       body: JSON.stringify({ question, history: history.slice(-MAX_HISTORY_TURNS) }),
     });
     if (!res.ok) {
-      let detail = "";
-      try { detail = (await res.json()).detail || ""; } catch { /* yoksay */ }
-      pending.classList.add("error");
+      let body = {};
+      try { body = await res.json(); } catch { /* yoksay */ }
+      const detail = typeof body.detail === "string" && body.detail ? body.detail : errorText(res.status);
+      const suggestions = Array.isArray(body.suggestions) ? body.suggestions : [];
+      // Öneriler varsa hata gibi değil, yardımcı bir mesaj gibi gösterilir
+      if (!suggestions.length) pending.classList.add("error");
       pending.querySelector(".bubble").innerHTML =
-        `<p>${escapeHtml(typeof detail === "string" && detail ? detail : errorText(res.status))}</p>`;
+        `<p class="${suggestions.length ? "notice" : ""}">${escapeHtml(detail)}</p>` + suggestionsHtml(suggestions);
       return;
     }
     const data = await res.json();
@@ -182,6 +199,7 @@ function renderFaq() {
       </summary>
       <div class="faq-a">
         <span class="badge">${escapeHtml(f.category)}</span>
+        ${f.is_manual ? '<span class="badge">Yetkili cevabı</span>' : ""}
         ${renderRichText(f.answer)}
       </div>
     </details>`).join("");
