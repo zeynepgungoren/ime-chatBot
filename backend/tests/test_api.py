@@ -120,3 +120,17 @@ def test_condense_question_skips_llm_without_history(monkeypatch):
 
     monkeypatch.setattr(rag_service, "get_groq_client", no_llm)
     assert rag_service.condense_question("AGNO kaç?", []) == "AGNO kaç?"
+
+
+def test_ui_files_are_revalidated():
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+
+    client = TestClient(main.app)
+    r = client.get("/static/admin.js")
+    assert r.headers["cache-control"] == "no-cache"
+    etag = r.headers["etag"]
+    assert client.get("/static/admin.js", headers={"If-None-Match": etag}).status_code == 304
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert "cache-control" not in client.get("/health").headers

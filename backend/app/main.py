@@ -120,6 +120,10 @@ async def security_headers(request: Request, call_next):
     # Swagger (/docs) dış CDN'den yüklendiği için CSP yalnızca bizim sayfalara
     if not request.url.path.startswith(("/docs", "/openapi.json")):
         response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    # Arayüz dosyaları her açılışta sunucuya sorulur (değişmediyse 304 döner).
+    # Aksi hâlde tarayıcı güncellemeden sonra eski JS'yi yeni HTML ile kullanabiliyor.
+    if request.url.path in ("/", "/admin") or request.url.path.startswith("/static/"):
+        response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
 
