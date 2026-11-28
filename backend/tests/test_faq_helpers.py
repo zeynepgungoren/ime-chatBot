@@ -112,10 +112,10 @@ def test_suggest_faq_filters_hidden_stale_and_far_items(monkeypatch):
     # (başlık, kosinüs uzaklığı); veritabanı en yakından uzağa sıralı döndürür
     rows = [
         (item(1), 0.10),                          # 0.90
-        (item(2, stale=True), 0.12),              # bayat bot cevabı: gösterilmez
-        (item(3, stale=True, manual=True), 0.15), # bayat ama yönetici cevabı: gösterilir
-        (item(4), 0.20),                          # 0.80
-        (item(5), 0.26),                          # 0.74: en iyiden 0.16 geride, kesilir
+        (item(2, stale=True), 0.11),              # bayat bot cevabı: gösterilmez
+        (item(3, stale=True, manual=True), 0.13), # 0.87, bayat ama yönetici cevabı: gösterilir
+        (item(4), 0.17),                          # 0.83: en iyiden 0.07 geride, kesilir
+        (item(5), 0.18),
     ]
 
     class Query:
@@ -134,7 +134,7 @@ def test_suggest_faq_filters_hidden_stale_and_far_items(monkeypatch):
     db = SimpleNamespace(query=lambda *a: Query())
     monkeypatch.setattr(faq, "current_state", lambda _db: ({1}, set()))
 
-    assert [s["id"] for s in faq.suggest_faq(db, [0.0])] == [1, 3, 4]
+    assert [s["id"] for s in faq.suggest_faq(db, [0.0])] == [1, 3]
     rows[:] = []
     assert faq.suggest_faq(db, [0.0]) == []
 

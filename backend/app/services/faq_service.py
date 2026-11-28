@@ -405,8 +405,10 @@ def _public_faq_dict(f: FaqItem) -> dict:
 # Ölçüm (bge-m3, gerçek SSS): aynı anlamlı sorular 0.66-0.90, ilgisiz sorular
 # ("yemekhane", "merhaba", "staj defteri") en fazla 0.47 verdi.
 SUGGESTION_MIN_SIMILARITY = 0.60
-# En iyi eşleşmeden bu kadar geride kalan başlıklar gösterilmez (gürültüyü keser)
-SUGGESTION_MAX_GAP = 0.15
+# Ek başlık yalnızca en iyi eşleşmeyle neredeyse berabereyse gösterilir. Ölçüm (21
+# gerçek soru): ikinci sıradaki başlık hiçbir soruda doğru değildi; doğru eşleşme
+# ikinciden 0.07-0.33 öndeydi ("AGNO kaç olmalı?": ortalama not 0.76, başvuru tarihi 0.69).
+SUGGESTION_MAX_GAP = 0.05
 MAX_SUGGESTIONS = 3
 
 
