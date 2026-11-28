@@ -182,6 +182,7 @@ function renderFaq() {
       </summary>
       <div class="faq-a">
         <span class="badge">${escapeHtml(f.category)}</span>
+        ${f.is_manual ? '<span class="badge">Yetkili cevabı</span>' : ""}
         ${renderRichText(f.answer)}
       </div>
     </details>`).join("");

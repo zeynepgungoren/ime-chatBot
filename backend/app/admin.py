@@ -14,10 +14,17 @@ from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import FaqItem, NightlyRun, QuestionLog
 from app.scripts.nightly import NightlyAlreadyRunning, is_nightly_running, run_nightly
-from app.services.faq_service import current_state, normalize_question, is_stale
+from app.services.faq_service import (
+    SOURCE_SEPARATOR,
+    current_state,
+    is_stale,
+    normalize_question,
+    restore_bot_answer,
+    set_manual_answer,
+)
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
-from sqlalchemy import case, func
+from pydantic import BaseModel, Field
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 # Yanlış token denemeleri: IP başına 10 dakikada en fazla 10
@@ -118,40 +125,139 @@ def unanswered(db: DbSession, days: int = Query(30, ge=1, le=365)):
     return sorted(grouped.values(), key=lambda g: (-g["count"], -g["last_asked_at"].timestamp()))
 
 
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@router.get("/questions")
+def questions(
+    db: DbSession,
+    days: int = Query(30, ge=1, le=365),
+    status: str = Query("all", pattern="^(all|answered|unanswered)$"),
+    search: str = Query("", max_length=200),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Sorulan sorular ve botun verdiği cevaplar (en yeni üstte), denetim için.
+
+    Kayıtlar değiştirilmez: botun o gün ne söylediğinin kaydıdır. Yanlış bir
+    cevap, sorunun bağlı olduğu SSS başlığında düzeltilir (faq_id).
+    """
+    since = datetime.utcnow() - timedelta(days=days)
+    query = db.query(QuestionLog).filter(QuestionLog.created_at >= since)
+    if status == "answered":
+        query = query.filter(QuestionLog.is_answered.is_(True))
+    elif status == "unanswered":
+        query = query.filter(QuestionLog.is_answered.is_(False))
+    if search.strip():
+        pattern = f"%{_escape_like(search.strip())}%"
+        query = query.filter(
+            or_(
+                QuestionLog.question.ilike(pattern, escape="\\"),
+                QuestionLog.answer.ilike(pattern, escape="\\"),
+            )
+        )
+
+    total = query.count()
+    logs = query.order_by(QuestionLog.created_at.desc()).offset(offset).limit(limit).all()
+    faq_ids = {log.faq_id for log in logs if log.faq_id is not None}
+    faqs = {f.id: f for f in db.query(FaqItem).filter(FaqItem.id.in_(faq_ids))} if faq_ids else {}
+
+    def faq_info(faq_id: int | None) -> dict | None:
+        f = faqs.get(faq_id) if faq_id is not None else None
+        if f is None:
+            return None
+        return {"id": f.id, "question": f.question, "is_manual": bool(f.is_manual)}
+
+    return {
+        "total": total,
+        "items": [
+            {
+                "id": log.id,
+                "question": log.question,
+                "answer": log.answer,
+                "sources": str(log.sources).split(SOURCE_SEPARATOR) if log.sources else [],
+                "is_answered": log.is_answered,
+                "created_at": log.created_at,
+                "faq": faq_info(log.faq_id),
+            }
+            for log in logs
+        ],
+    }
+
+
+def _faq_dict(f: FaqItem, stale: bool) -> dict:
+    return {
+        "id": f.id,
+        "category": f.category,
+        "question": f.question,
+        "answer": f.answer,
+        "sources": str(f.reference_article).split(SOURCE_SEPARATOR) if f.reference_article else [],
+        "ask_count": f.ask_count,
+        "is_approved": f.is_approved,
+        "is_manual": bool(f.is_manual),
+        "is_stale": stale and not f.is_manual,  # gece görevi yenileyene kadar gizli
+        "needs_review": stale and bool(f.is_manual),  # belge değişti, yönetici bakmalı
+        "edited_at": f.edited_at,
+        "updated_at": f.updated_at,
+        "last_asked_at": f.last_asked_at,
+    }
+
+
 @router.get("/faq")
 def admin_faq(db: DbSession):
     """Bütün SSS başlıkları (gizliler ve bayat olanlar dahil)."""
     active_doc_ids, template_paths = current_state(db)
     items = db.query(FaqItem).order_by(FaqItem.ask_count.desc(), FaqItem.id).all()
-    return [
-        {
-            "id": f.id,
-            "category": f.category,
-            "question": f.question,
-            "answer": f.answer,
-            "ask_count": f.ask_count,
-            "is_approved": f.is_approved,
-            "is_stale": is_stale(f, active_doc_ids, template_paths),
-            "updated_at": f.updated_at,
-            "last_asked_at": f.last_asked_at,
-        }
-        for f in items
-    ]
+    return [_faq_dict(f, is_stale(f, active_doc_ids, template_paths)) for f in items]
+
+
+def _get_faq(db: Session, faq_id: int) -> FaqItem:
+    item = db.get(FaqItem, faq_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="SSS başlığı bulunamadı.")
+    return item
+
+
+def _faq_response(db: Session, item: FaqItem) -> dict:
+    active_doc_ids, template_paths = current_state(db)
+    return _faq_dict(item, is_stale(item, active_doc_ids, template_paths))
 
 
 class FaqUpdate(BaseModel):
-    is_approved: bool
+    is_approved: bool | None = None
+    # Yöneticinin cevabı; verilirse botun cevabının yerine geçer
+    answer: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
 @router.patch("/faq/{faq_id}")
 def update_faq(faq_id: int, payload: FaqUpdate, db: DbSession):
-    """SSS başlığını gizler (is_approved=false) veya yeniden gösterir."""
-    item = db.get(FaqItem, faq_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="SSS başlığı bulunamadı.")
-    item.is_approved = payload.is_approved
+    """SSS başlığını gizler/gösterir veya cevabını yöneticinin cevabıyla değiştirir."""
+    item = _get_faq(db, faq_id)
+    if payload.answer is not None:
+        answer = payload.answer.strip()
+        if not answer:
+            raise HTTPException(status_code=422, detail="Cevap boş olamaz.")
+        set_manual_answer(db, item, answer)
+    if payload.is_approved is not None:
+        item.is_approved = payload.is_approved
     db.commit()
-    return {"id": item.id, "is_approved": item.is_approved}
+    return _faq_response(db, item)
+
+
+@router.post("/faq/{faq_id}/restore-bot-answer")
+def restore_faq_bot_answer(faq_id: int, db: DbSession):
+    """Yöneticinin cevabını kaldırır, cevabı güncel belgelerden yeniden üretir."""
+    item = _get_faq(db, faq_id)
+    if not item.is_manual:
+        raise HTTPException(status_code=409, detail="Bu başlığın cevabı zaten botun cevabı.")
+    if not restore_bot_answer(db, item):
+        raise HTTPException(
+            status_code=422,
+            detail="Bot güncel belgelerle bu soruya cevap üretemedi; yönetici cevabı korundu.",
+        )
+    db.commit()
+    return _faq_response(db, item)
 
 
 @router.get("/nightly-runs")

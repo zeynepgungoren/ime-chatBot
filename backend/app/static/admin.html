@@ -34,6 +34,7 @@
     <div id="app" hidden>
       <nav class="tabs" role="tablist">
         <button role="tab" aria-selected="true" data-tab="summary">Özet</button>
+        <button role="tab" aria-selected="false" data-tab="questions">Soru-Cevap Kayıtları</button>
         <button role="tab" aria-selected="false" data-tab="unanswered">Cevaplanamayan Sorular</button>
         <button role="tab" aria-selected="false" data-tab="faq">SSS Yönetimi</button>
         <button role="tab" aria-selected="false" data-tab="nightly">Gece Görevi</button>
@@ -44,6 +45,33 @@
         <div class="card">
           <h3>Son 14 gün</h3>
           <div class="table-wrap"><table id="daily"></table></div>
+        </div>
+      </section>
+
+      <section id="tab-questions" class="tab" role="tabpanel" hidden>
+        <div class="card">
+          <h3>Sorulan sorular ve botun cevapları</h3>
+          <p class="muted">Botun öğrencilere verdiği cevaplar, olduğu gibi. Kayıtlar değiştirilmez; yanlış bir
+            cevabı, sorunun bağlı olduğu SSS başlığında düzeltin. Henüz bir başlığa bağlanmamış sorular
+            gece görevinden sonra bağlanır.</p>
+          <form id="q-filters" class="filters">
+            <input id="q-search" type="search" placeholder="Soru veya cevapta ara" maxlength="200" aria-label="Ara">
+            <select id="q-status" aria-label="Durum">
+              <option value="all">Tümü</option>
+              <option value="answered">Cevaplanan</option>
+              <option value="unanswered">Cevaplanamayan</option>
+            </select>
+            <select id="q-days" aria-label="Dönem">
+              <option value="7">Son 7 gün</option>
+              <option value="30" selected>Son 30 gün</option>
+              <option value="90">Son 90 gün</option>
+              <option value="365">Son 1 yıl</option>
+            </select>
+            <button class="btn btn-primary btn-small" type="submit">Filtrele</button>
+          </form>
+          <p id="q-count" class="muted" role="status"></p>
+          <div id="q-list" class="log-list"></div>
+          <button id="q-more" class="btn btn-outline btn-small" type="button" hidden>Daha fazla göster</button>
         </div>
       </section>
 
@@ -61,6 +89,9 @@
           <h3>SSS başlıkları</h3>
           <p class="muted">Gizlenen başlıklar öğrenci listesinde görünmez. "Bayat" başlıklar dayandığı
             belge değiştiği için gece görevi yenileyene kadar otomatik gizlidir.</p>
+          <p class="muted">Botun cevabı yanlışsa "Cevabı düzenle" ile kendi cevabınızı yazın. Yönetici
+            cevapları gece görevinde yeniden üretilmez; dayandığı belge değişirse "Gözden geçirin"
+            işareti çıkar, cevabı kontrol edip yeniden kaydetmeniz gerekir.</p>
           <div id="faq-admin" class="faq-admin"></div>
         </div>
       </section>

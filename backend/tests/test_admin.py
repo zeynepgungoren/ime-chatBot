@@ -119,3 +119,20 @@ def test_send_alert_email(monkeypatch):
     assert ("starttls",) in sent and ("login", "bot@ornek.edu.tr") in sent
     send = [s for s in sent if s[0] == "send"][0]
     assert send[1] == "komisyon@ornek.edu.tr" and "hata: ConnectError" in send[3]
+
+
+def test_faq_update_rejects_empty_answer(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
+    ok = {"Authorization": "Bearer dogru-anahtar"}
+    r = client.patch("/admin/api/faq/1", json={"answer": ""}, headers=ok)
+    assert r.status_code == 422
+    r = client.patch("/admin/api/faq/1", json={"answer": "x" * 4001}, headers=ok)
+    assert r.status_code == 422
+
+
+def test_questions_rejects_unknown_status(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
+    r = client.get(
+        "/admin/api/questions?status=hepsi", headers={"Authorization": "Bearer dogru-anahtar"}
+    )
+    assert r.status_code == 422

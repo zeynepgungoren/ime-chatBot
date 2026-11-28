@@ -27,6 +27,13 @@ def create_tables():
                 "ADD COLUMN IF NOT EXISTS last_asked_at TIMESTAMP"
             )
         )
+        conn.execute(
+            text(
+                "ALTER TABLE faq_items "
+                "ADD COLUMN IF NOT EXISTS is_manual BOOLEAN NOT NULL DEFAULT FALSE, "
+                "ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP"
+            )
+        )
     print("Veritabanı tabloları başarıyla oluşturuldu.")
 
 

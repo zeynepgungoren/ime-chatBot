@@ -199,6 +199,10 @@ def _refresh_stale_items(db: Session, stats: dict) -> None:
     for item in db.query(FaqItem).all():
         if not is_stale(item, active_doc_ids, template_paths):
             continue
+        if item.is_manual:
+            # Yöneticinin cevabı ezilmez; yönetici ekranında "gözden geçirilmeli" görünür
+            stats["needs_review"] += 1
+            continue
         result = answer_question(db, str(item.question), list(item.question_embedding))
         if is_publishable(result["answer"], result["sources"], result["templates"]):
             _apply_answer(item, result)
@@ -293,7 +297,7 @@ def _recount(db: Session) -> None:
 def rebuild_faq() -> dict:
     """SSS'yi günceller: bayat cevapları yeniler, yeni soruları başlıklara dağıtır,
     sayıları yeniden hesaplar. Gece görevi ve elle çalıştırma için."""
-    stats = {"refreshed": 0, "removed": 0, "processed_logs": 0, "new_items": 0}
+    stats = {"refreshed": 0, "removed": 0, "processed_logs": 0, "new_items": 0, "needs_review": 0}
     db = SessionLocal()
     try:
         _refresh_stale_items(db, stats)
@@ -308,6 +312,49 @@ def rebuild_faq() -> dict:
     return stats
 
 
+# ------------------------------------------------------- yönetici: elle cevap
+
+
+def current_versions_of(db: Session, doc_ids: list[int]) -> list[int]:
+    """Verilen belgelerin türlerindeki (yönerge, takvim) güncel aktif belgeler.
+
+    Yönetici cevabı kaydettiğinde cevabın "hangi belge sürümüne göre doğrulandığı"
+    bu listeyle tutulur; o belgeler de değişince başlık yeniden gözden geçirilmeli olur.
+    """
+    if not doc_ids:
+        return []
+    doc_types = {t for (t,) in db.query(Document.doc_type).filter(Document.id.in_(doc_ids))}
+    if not doc_types:
+        return []
+    return sorted(
+        d.id
+        for d in db.query(Document.id).filter(
+            Document.doc_type.in_(doc_types), Document.is_active.is_(True)
+        )
+    )
+
+
+def set_manual_answer(db: Session, item: FaqItem, answer: str) -> None:
+    """Yöneticinin yazdığı cevabı kaydeder. Gece görevi bu cevaba dokunmaz."""
+    item.answer = answer
+    item.is_manual = True
+    item.edited_at = datetime.utcnow()
+    item.updated_at = item.edited_at
+    item.source_document_ids = current_versions_of(db, list(item.source_document_ids or [])) or None
+
+
+def restore_bot_answer(db: Session, item: FaqItem) -> bool:
+    """Yönetici cevabını bırakıp cevabı güncel belgelerden yeniden üretir.
+    Güncel belgelerle cevap üretilemiyorsa hiçbir şeyi değiştirmez ve False döner."""
+    result = answer_question(db, str(item.question), list(item.question_embedding))
+    if not is_publishable(result["answer"], result["sources"], result["templates"]):
+        return False
+    _apply_answer(item, result)
+    item.is_manual = False
+    item.edited_at = None
+    return True
+
+
 # ---------------------------------------------------------------- /faq: liste
 
 
@@ -315,7 +362,8 @@ def list_faq(db: Session) -> list[dict]:
     """Herkese açık SSS: en çok sorulandan aza, eşitlikte en son sorulana göre.
 
     Dayandığı belge değişmiş (bayat) başlıklar, gece görevi cevaplarını
-    yenileyene kadar gösterilmez.
+    yenileyene kadar gösterilmez. Yöneticinin yazdığı cevaplar bu durumda da
+    görünür kalır (yönetici ekranında gözden geçirilmesi istenir).
     """
     active_doc_ids, template_paths = current_state(db)
     items = (
@@ -336,7 +384,8 @@ def list_faq(db: Session) -> list[dict]:
             "ask_count": f.ask_count,
             "last_asked_at": f.last_asked_at,
             "updated_at": f.updated_at,
+            "is_manual": bool(f.is_manual),
         }
         for f in items
-        if not is_stale(f, active_doc_ids, template_paths)
+        if f.is_manual or not is_stale(f, active_doc_ids, template_paths)
     ]
