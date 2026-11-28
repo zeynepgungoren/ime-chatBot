@@ -10,6 +10,7 @@
 #   sources      : `sources` alanında geçmesi gereken kaynaklar (her biri bir
 #                  kaynağın parçası olarak aranır). Liste içinde liste = alternatifler.
 #   templates    : Döndürülmesi gereken şablon adlarının parçaları
+#   not_contains : Cevapta geçmemesi gerekenler (ör. bölüm sorulmadan verilen toplam sayı)
 #   unanswerable : true ise bot "hüküm bulunmamaktadır" demeli ve kaynak vermemeli
 #
 # Beklenen değerler 2026-2027 Bahar İME Takvimi ve İME Uygulama Yönergesi'nden
@@ -64,6 +65,19 @@
 - id: kontenjan-endustri-normal
   question: Endüstri Mühendisliği normal öğretimde kaç kişi İME yapabilir?
   contains: ["30"]
+  sources: ["İME Takvimi"]
+
+# Bölüm belirtilmezse Bilgisayar Mühendisliği'nin bilgisi verilmeli, toplam değil
+- id: kontenjan-bolumsuz
+  question: İME kontenjanı kaç kişi?
+  contains: ["40", "bilgisayar"]
+  not_contains: ["130"]
+  sources: ["İME Takvimi"]
+
+- id: kontenjan-bolumsuz-ogrenci
+  question: İME programının kontenjanı kaç öğrencidir?
+  contains: ["40", "bilgisayar"]
+  not_contains: ["130"]
   sources: ["İME Takvimi"]
 
 # ----------------------------------------------------------------- Yönerge

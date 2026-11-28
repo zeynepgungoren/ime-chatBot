@@ -60,6 +60,10 @@ def check(case: dict, result: dict) -> list[str]:
         if not any(_norm(str(o)) in answer for o in options):
             errors.append(f"cevapta yok: {' / '.join(map(str, options))}")
 
+    for unwanted in case.get("not_contains", []):
+        if _norm(str(unwanted)) in answer:
+            errors.append(f"cevapta olmamalı: {unwanted}")
+
     for group in case.get("sources", []):
         options = _as_group(group)
         if not any(o in s for o in options for s in result["sources"]):
