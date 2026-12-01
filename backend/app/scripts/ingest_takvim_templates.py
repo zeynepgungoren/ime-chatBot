@@ -97,6 +97,20 @@ def find_takvim_pdf_url(client: httpx.Client, page_url: str, depth: int = 0) -> 
     return None
 
 
+# İME sayfasındaki web sayfası bağlantıları: (adreste geçen parça, gösterilecek ad,
+# anahtar kelimeler). Bu bağlantıların görünen metni adresin kendisi olduğu için
+# metinden tanınamaz. Anahtar kelimeler liste sorusunu hedefler ("hangi şirketlerde",
+# "anlaşmalı firmalar"); tek başına "işletme"/"firma" her İME sorusunda geçtiği için yok.
+PAGE_LINK_RULES = [
+    (
+        "anlasmali-kurulus",
+        "Mühendislik Fakültesi Anlaşmalı Kuruluşlar",
+        "anlaşmalı, anlasmali, protokollü, protokol yapılan, kuruluşlar, kurumlar, "
+        "şirketler, firmalar, işletmeler",
+    ),
+]
+
+
 def fetch_template_links(client: httpx.Client) -> list[dict]:
     """İME sayfasından şablon belgelerin (form, rapor, poster, sunum) linklerini bulur."""
     soup = fetch_html(client, IME_PAGE_URL)
@@ -123,11 +137,23 @@ def fetch_template_links(client: httpx.Client) -> list[dict]:
         ("sunum", "İME Bilgilendirme Sunumu", "sunum, bilgilendirme, tanıtım, slayt"),
     ]
 
+    seen_urls: set[str] = set()
     for link in soup.find_all("a", href=True):
         text = link.get_text(strip=True)
         text_lower = tr_lower(text)
         href = str(link.get("href") or "")
         full_url = urljoin(IME_PAGE_URL, href)
+
+        # Görünen metni adresin kendisi olan sayfa bağlantıları adresinden tanınır
+        page_rule = next((r for r in PAGE_LINK_RULES if r[0] in href.lower()), None)
+        if page_rule:
+            if full_url not in seen_urls:
+                seen_urls.add(full_url)
+                templates_found.append(
+                    {"name": page_rule[1], "file_path": full_url, "file_format": "LINK",
+                     "keywords": page_rule[2]}
+                )
+            continue
 
         # Şablon / Form / Sunum bağlantıları
         for key, title, keywords in template_rules:

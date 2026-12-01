@@ -115,3 +115,30 @@ def test_chunk_takvim_text():
         "İME Takvimi - Bölüm Kontenjanları"
     ]
     assert "AGNO’su en düşük 2.5" in by_label["İME Takvimi - Ek Bilgi 1"]
+
+
+def test_fetch_template_links_finds_partner_companies_page(monkeypatch):
+    """Görünen metni adresin kendisi olan "anlaşmalı kuruluşlar" bağlantısı alınır."""
+    from bs4 import BeautifulSoup
+
+    import app.scripts.ingest_takvim_templates as ingest
+    from app.services.rag_service import _keyword_in_query, tr_lower
+
+    html = """<main>
+      <p>Anlaşmalı kurumlar için sayfadan takip edebilirsiniz.
+         <a href="https://mf.balikesir.edu.tr/anlasmali-kuruluslar">https://mf.balikesir.edu.tr/anlasmali-kuruluslar</a></p>
+      <a href="/uploads/rapor.docx">Örnek Final Raporu Şablonu</a>
+    </main>"""
+    monkeypatch.setattr(ingest, "fetch_html", lambda _c, _u: BeautifulSoup(html, "html.parser"))
+
+    found = ingest.fetch_template_links(None)
+    partner = next(t for t in found if "anlasmali" in t["file_path"])
+    assert partner["name"] == "Mühendislik Fakültesi Anlaşmalı Kuruluşlar"
+    assert partner["file_format"] == "LINK"
+    assert len(found) == 2  # rapor şablonu da hâlâ bulunur
+
+    keywords = [k.strip() for k in partner["keywords"].split(",")]
+    for question in ("İME için anlaşmalı şirketler hangileri?", "Hangi firmalarda İME yapabilirim?"):
+        assert any(_keyword_in_query(k, tr_lower(question)) for k in keywords), question
+    # Genel bir işletme sorusu bu bağlantıyı getirmemeli
+    assert not any(_keyword_in_query(k, tr_lower("İşletme öğrenciyi takip etmek zorunda mı?")) for k in keywords)
