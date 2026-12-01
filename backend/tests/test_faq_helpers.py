@@ -33,11 +33,29 @@ def test_is_publishable():
     assert not is_publishable("Bu konuda hüküm bulunmamaktadır.", [], tpl)
 
 
-def test_categorize_uses_primary_source():
-    assert categorize(["İME Uygulama Yönergesi, Madde 11(2)-c", "2026-2027 Bahar İME Takvimi"], []) == "Yönerge"
-    assert categorize(["2026-2027 Bahar İME Takvimi"], []) == "Takvim"
-    assert categorize([], [{"file_path": "x"}]) == "Belgeler"
-    assert categorize([], []) == "Genel"
+def test_categorize_by_question_content():
+    """Konu, cevabın kaynağına göre değil sorunun içeriğine göre belirlenir."""
+    cases = {
+        "kontenjan": "Başvuru ve Kontenjan",
+        "Endüstri mühendisliği için kontenjan kaç?": "Başvuru ve Kontenjan",
+        "Ortalama kaç olmalı?": "Başvuru ve Kontenjan",
+        "kimler imeye başvurabilri": "Başvuru ve Kontenjan",
+        "ime tarihler,": "Takvim ve Tarihler",
+        "İME hangi dönemde yapılır?": "Takvim ve Tarihler",
+        "anlaşmalı olunan şirketşer": "İşletme",
+        "İME için işletmeyi kim buluyor?": "İşletme",
+        "2 gün raporlu 4 gğn raporsun işe gitmedim": "Devamsızlık",
+        "İME'de en fazla kaç gün devamsızlık yapabilirim?": "Devamsızlık",
+        "Final raporu şablonu nerede?": "Raporlar ve Belgeler",
+        "imde başarsız olursam ne olur": "Diğer",
+        "sigortayı kim ödüyor": "Diğer",
+        "ime nedir": "Diğer"  # cevapta "işletme" geçse de,
+    }
+    for question, topic in cases.items():
+        assert categorize(question) == topic, question
+    # Soruda ipucu yoksa cevaba bakılır; orada da yoksa "Diğer"
+    assert categorize("bunu nereden bulurum", "Bölüm kontenjanı 40 kişidir.") == "Başvuru ve Kontenjan"
+    assert categorize("merhaba", "") == "Diğer"
 
 
 def test_normalize_question():
@@ -149,3 +167,82 @@ def test_mask_personal_data_keeps_links():
     # Belge adresindeki uzun sayı kişisel veri değildir; gizlenirse bağlantı bozulur
     text = "PDF: https://x.edu.tr/uploads/1765445344295.pdf ve öğrenci no 201813709012"
     assert mask_personal_data(text) == "PDF: https://x.edu.tr/uploads/1765445344295.pdf ve öğrenci no [gizlendi]"
+
+
+def test_new_faq_item_uses_question_and_answer_as_asked(monkeypatch):
+    """Yeni başlık öğrencinin sorusuyla ve botun verdiği cevapla açılır; dil modeli çağrılmaz."""
+    import app.services.faq_service as faq
+
+    log = SimpleNamespace(question="kontenjan kaç", answer="40 kişi. (2026-2027 Bahar İME Takvimi)",
+                          question_embedding=[0.1], created_at=None)
+    given = {"answer": log.answer, "sources": ["2026-2027 Bahar İME Takvimi"], "templates": [],
+             "source_document_ids": [5]}
+    regenerated = []
+    monkeypatch.setattr(faq, "answer_question", lambda *a: regenerated.append(a) or given)
+    db = SimpleNamespace(add=lambda _i: None, flush=lambda: None)
+    stats = {"new_items": 0}
+
+    monkeypatch.setattr(faq, "_answer_from_log", lambda _db, _log: (given, False))
+    item = faq._create_faq_item(db, log, stats)
+    assert item.question == "kontenjan kaç"  # yeniden yazılmadı
+    assert item.answer == log.answer and item.source_document_ids == [5]
+    assert item.category == "Başvuru ve Kontenjan" and regenerated == []  # konu sorudan
+
+    # Takvim soru sorulduktan sonra değiştiyse cevap güncel belgeyle yeniden üretilir
+    monkeypatch.setattr(faq, "_answer_from_log", lambda _db, _log: (given, True))
+    faq._create_faq_item(db, log, stats)
+    assert len(regenerated) == 1 and stats["new_items"] == 2
+
+
+def test_source_doc_types():
+    from app.services.faq_service import _source_doc_types
+
+    assert _source_doc_types(["İME Uygulama Yönergesi, Madde 9", "2026-2027 Bahar İME Takvimi"]) == {"yonerge", "takvim"}
+    assert _source_doc_types([]) == set()
+
+
+class _FakeSession:
+    def __init__(self, log):
+        self.log, self.commits, self.rollbacks = log, 0, 0
+
+    def get(self, _model, _id):
+        return self.log
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def close(self):
+        pass
+
+
+def test_add_to_faq_links_question_immediately(monkeypatch):
+    import app.services.faq_service as faq
+
+    log = SimpleNamespace(clustered_at=None, faq_id=None)
+    db = _FakeSession(log)
+    recounted = []
+    monkeypatch.setattr(faq, "SessionLocal", lambda: db)
+    monkeypatch.setattr(faq, "_cluster_log", lambda _db, lg, _s: setattr(lg, "faq_id", 7))
+    monkeypatch.setattr(faq, "_recount", lambda _db, only_faq_id=None: recounted.append(only_faq_id))
+
+    faq.add_to_faq(1)
+    assert log.faq_id == 7 and recounted == [7] and db.commits == 1
+
+
+def test_add_to_faq_leaves_question_for_nightly_on_error(monkeypatch):
+    """Groq kotası doluysa soru işlenmemiş kalır (gece görevi yeniden dener), hata yayılmaz."""
+    import app.services.faq_service as faq
+
+    log = SimpleNamespace(clustered_at=None, faq_id=None)
+    db = _FakeSession(log)
+    monkeypatch.setattr(faq, "SessionLocal", lambda: db)
+
+    def quota_full(*_a):
+        raise RuntimeError("rate limit")
+
+    monkeypatch.setattr(faq, "_cluster_log", quota_full)
+    faq.add_to_faq(1)  # istisna fırlatmaz
+    assert db.rollbacks == 1 and db.commits == 0 and log.clustered_at is None
