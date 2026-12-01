@@ -32,11 +32,11 @@ def test_admin_rejects_wrong_or_missing_token(client, monkeypatch):
 def test_admin_blocks_after_repeated_failures(client, monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
     bad = {"Authorization": "Bearer yanlis"}
-    codes = [client.get("/admin/api/faq", headers=bad).status_code for _ in range(4)]
+    codes = [client.get("/admin/api/summary", headers=bad).status_code for _ in range(4)]
     assert codes == [401, 401, 401, 429]
     # Engellenince doğru anahtar da bekletilir (kaba kuvvet denemesini yavaşlatır)
     ok = {"Authorization": "Bearer dogru-anahtar"}
-    assert client.get("/admin/api/faq", headers=ok).status_code == 429
+    assert client.get("/admin/api/summary", headers=ok).status_code == 429
 
 
 def test_admin_accepts_correct_token(client, monkeypatch):
@@ -74,7 +74,9 @@ def test_run_nightly_saves_report_and_alerts_on_error(monkeypatch):
         ("sss", lambda: {"new_items": 0}),
     ])
     monkeypatch.setattr(nightly, "_save_run", lambda *a: saved.append(a))
-    monkeypatch.setattr(nightly, "send_alert_email", lambda report: alerts.append(report))
+    monkeypatch.setattr(nightly, "send_alert_email", lambda report: alerts.append(dict(report)) or True)
+    monkeypatch.setenv("SMTP_HOST", "smtp.ornek.edu.tr")
+    monkeypatch.setenv("ALERT_EMAIL_TO", "komisyon@ornek.edu.tr")
 
     report = nightly.run_nightly(trigger="elle")
 
@@ -82,7 +84,8 @@ def test_run_nightly_saves_report_and_alerts_on_error(monkeypatch):
     assert report["takvim_ve_sablonlar"].startswith("hata: ConnectionError")
     assert report["sss"] == {"new_items": 0}  # önceki adımın hatası sonrakini durdurmaz
     assert saved and saved[0][0] == "elle" and saved[0][3] is True
-    assert alerts == [report]
+    assert len(alerts) == 1 and alerts[0]["takvim_ve_sablonlar"] == report["takvim_ve_sablonlar"]
+    assert report["uyari_epostasi"] == "gönderildi"  # rapora da yazılır
 
 
 def test_send_alert_email(monkeypatch):
@@ -136,3 +139,131 @@ def test_questions_rejects_unknown_status(client, monkeypatch):
         "/admin/api/questions?status=hepsi", headers={"Authorization": "Bearer dogru-anahtar"}
     )
     assert r.status_code == 422
+
+
+class _FakeSession:
+    """update_question_faq için yeterli kadar Session taklidi."""
+
+    def __init__(self, logs):
+        self.logs = logs
+        self.commits = 0
+
+    def get(self, _model, key):
+        return self.logs.get(key)
+
+    def commit(self):
+        self.commits += 1
+
+
+@pytest.fixture
+def question_faq(client, monkeypatch):
+    """Soru üzerinden SSS ucu: başlık açma ve yanıt dönüşü taklit edilir."""
+    from types import SimpleNamespace
+
+    from app.core.database import get_db
+
+    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
+    item = SimpleNamespace(id=7, answer="Bot cevabı", is_approved=False, is_manual=False)
+    logs = {
+        1: SimpleNamespace(id=1, faq_id=None),  # cevaplanamamış, başlığı yok
+        2: SimpleNamespace(id=2, faq_id=7),  # zaten başlığa bağlı
+    }
+    db = _FakeSession(logs)
+    created = []
+
+    def fake_faq_for_log(_db, log):
+        if log.faq_id is None:
+            created.append(log.id)
+            log.faq_id = item.id
+        return item
+
+    def fake_manual(_db, it, answer):
+        it.answer, it.is_manual = answer, True
+
+    monkeypatch.setattr(admin, "faq_for_log", fake_faq_for_log)
+    monkeypatch.setattr(admin, "set_manual_answer", fake_manual)
+    monkeypatch.setattr(admin, "_faq_response", lambda _db, it: {
+        "id": it.id, "answer": it.answer, "is_approved": it.is_approved, "is_manual": it.is_manual,
+    })
+    main.app.dependency_overrides[get_db] = lambda: db
+    yield SimpleNamespace(item=item, created=created, db=db,
+                          headers={"Authorization": "Bearer dogru-anahtar"})
+    main.app.dependency_overrides.pop(get_db, None)
+
+
+def test_question_answer_opens_visible_faq(client, question_faq):
+    r = client.post("/admin/api/questions/1/faq", json={"answer": " Yönetici cevabı "},
+                    headers=question_faq.headers)
+    assert r.status_code == 200
+    # Başlığı olmayan sorudan başlık açıldı; yönetici cevap yazdığı için görünür
+    assert question_faq.created == [1]
+    assert r.json() == {"id": 7, "answer": "Yönetici cevabı", "is_approved": True, "is_manual": True}
+    assert question_faq.db.commits == 1
+
+
+def test_question_hide_keeps_existing_faq(client, question_faq):
+    question_faq.item.is_approved = True
+    r = client.post("/admin/api/questions/2/faq", json={"is_approved": False},
+                    headers=question_faq.headers)
+    assert r.status_code == 200 and r.json()["is_approved"] is False
+    assert question_faq.created == []  # var olan başlık kullanıldı
+
+
+def test_question_faq_errors(client, question_faq):
+    h = question_faq.headers
+    assert client.post("/admin/api/questions/99/faq", json={"is_approved": False}, headers=h).status_code == 404
+    assert client.post("/admin/api/questions/1/faq", json={"answer": "   "}, headers=h).status_code == 422
+    assert question_faq.created == []  # hatalı istekte başlık açılmaz
+
+
+def test_send_email_uses_ssl_on_port_465(monkeypatch):
+    used = []
+
+    class FakeSSL:
+        def __init__(self, host, port, timeout):
+            used.append(("ssl", host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self):
+            used.append(("starttls",))
+
+        def login(self, *a):
+            pass
+
+        def send_message(self, msg):
+            used.append(("send", msg["To"]))
+
+    monkeypatch.setattr(nightly.smtplib, "SMTP_SSL", FakeSSL)
+    monkeypatch.setenv("SMTP_HOST", "smtp.ornek.edu.tr")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("ALERT_EMAIL_TO", "komisyon@ornek.edu.tr")
+    assert nightly.send_test_email() == "komisyon@ornek.edu.tr"
+    assert used == [("ssl", "smtp.ornek.edu.tr", 465), ("send", "komisyon@ornek.edu.tr")]  # STARTTLS yok
+
+
+def test_test_email_requires_settings(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    monkeypatch.delenv("ALERT_EMAIL_TO", raising=False)
+    h = {"Authorization": "Bearer dogru-anahtar"}
+    assert client.get("/admin/api/email-alerts", headers=h).json() == {"configured": False, "to": None}
+    r = client.post("/admin/api/email-alerts/test", headers=h)
+    assert r.status_code == 400 and "SMTP_HOST" in r.json()["detail"]
+
+
+def test_test_email_reports_smtp_error(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
+    monkeypatch.setenv("SMTP_HOST", "smtp.ornek.edu.tr")
+    monkeypatch.setenv("ALERT_EMAIL_TO", "komisyon@ornek.edu.tr")
+
+    def fail():
+        raise OSError("Authentication failed")
+
+    monkeypatch.setattr(admin, "send_test_email", fail)
+    r = client.post("/admin/api/email-alerts/test", headers={"Authorization": "Bearer dogru-anahtar"})
+    assert r.status_code == 502 and "Authentication failed" in r.json()["detail"]

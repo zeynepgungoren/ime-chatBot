@@ -3,17 +3,22 @@ import re
 import sys
 from urllib.parse import urljoin, urlparse
 
-import fitz  # PyMuPDF
 import httpx
 from app.core.database import SessionLocal
-from app.models.document import Document, DocumentChunk, Template
+from app.models.document import Template
+from app.scripts.ingest import (
+    IME_PAGE_URL,
+    download_pdf,
+    find_active_document,
+    http_client,
+    pdf_text,
+    save_document_version,
+)
+from app.services.rag_service import tr_lower
 from bs4 import BeautifulSoup
-from app.services.rag_service import get_embedding_model
 from sqlalchemy.orm import Session
 
-IME_PAGE_URL = "https://ceng.balikesir.edu.tr/isletmede-mesleki-egitim"
 DUYURULAR_URL = "https://ceng.balikesir.edu.tr/duyurular"
-HTTP_HEADERS = {"User-Agent": "BAUN-CENG-IME-Asistani/1.0"}
 
 DUYURU_MAX_PAGES = 3  # Takvim duyurusu için taranacak duyuru listesi sayfası
 DUYURU_MAX_DEPTH = 2  # Duyurudan PDF'e kadar izlenecek en fazla ara sayfa
@@ -26,13 +31,8 @@ _TR_ASCII = str.maketrans("çğıöşü", "cgiosu")
 
 
 def normalize_tr(text: str) -> str:
-    """Türkçe metni karşılaştırma için küçük harfe ve ASCII'ye indirger.
-
-    str.lower() 'İ' harfini 'i̇' (i + birleşik nokta) yaptığı için önce
-    büyük İ/I elle dönüştürülür.
-    """
-    text = text.replace("İ", "i").replace("I", "ı").lower()
-    return text.translate(_TR_ASCII)
+    """Türkçe metni karşılaştırma için küçük harfe ve ASCII'ye indirger."""
+    return tr_lower(text).translate(_TR_ASCII)
 
 
 def is_pdf_href(href: str) -> bool:
@@ -97,12 +97,18 @@ def find_takvim_pdf_url(client: httpx.Client, page_url: str, depth: int = 0) -> 
     return None
 
 
-def download_pdf(client: httpx.Client, url: str) -> bytes:
-    resp = client.get(url)
-    resp.raise_for_status()
-    if not resp.content.startswith(b"%PDF"):
-        raise ValueError(f"İndirilen dosya PDF değil: {url}")
-    return resp.content
+# İME sayfasındaki web sayfası bağlantıları: (adreste geçen parça, gösterilecek ad,
+# anahtar kelimeler). Bu bağlantıların görünen metni adresin kendisi olduğu için
+# metinden tanınamaz. Anahtar kelimeler liste sorusunu hedefler ("hangi şirketlerde",
+# "anlaşmalı firmalar"); tek başına "işletme"/"firma" her İME sorusunda geçtiği için yok.
+PAGE_LINK_RULES = [
+    (
+        "anlasmali-kurulus",
+        "Mühendislik Fakültesi Anlaşmalı Kuruluşlar",
+        "anlaşmalı, anlasmali, protokollü, protokol yapılan, kuruluşlar, kurumlar, "
+        "şirketler, firmalar, işletmeler",
+    ),
+]
 
 
 def fetch_template_links(client: httpx.Client) -> list[dict]:
@@ -131,11 +137,23 @@ def fetch_template_links(client: httpx.Client) -> list[dict]:
         ("sunum", "İME Bilgilendirme Sunumu", "sunum, bilgilendirme, tanıtım, slayt"),
     ]
 
+    seen_urls: set[str] = set()
     for link in soup.find_all("a", href=True):
         text = link.get_text(strip=True)
-        text_lower = text.lower()
+        text_lower = tr_lower(text)
         href = str(link.get("href") or "")
         full_url = urljoin(IME_PAGE_URL, href)
+
+        # Görünen metni adresin kendisi olan sayfa bağlantıları adresinden tanınır
+        page_rule = next((r for r in PAGE_LINK_RULES if r[0] in href.lower()), None)
+        if page_rule:
+            if full_url not in seen_urls:
+                seen_urls.add(full_url)
+                templates_found.append(
+                    {"name": page_rule[1], "file_path": full_url, "file_format": "LINK",
+                     "keywords": page_rule[2]}
+                )
+            continue
 
         # Şablon / Form / Sunum bağlantıları
         for key, title, keywords in template_rules:
@@ -252,8 +270,7 @@ def parse_takvim_chunks(pdf_bytes: bytes) -> tuple[list[dict], str]:
     metin (kontenjan tablosu, ilgili yönerge maddesi) boyuta göre parçalanır.
     Parçaları ve akademik yılı döndürür.
     """
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    return chunk_takvim_text("\n".join(str(page.get_text("text")) for page in doc))
+    return chunk_takvim_text(pdf_text(pdf_bytes))
 
 
 def chunk_takvim_text(full_text: str) -> tuple[list[dict], str]:
@@ -319,9 +336,7 @@ def ingest_all(force: bool = False) -> dict[str, str]:
     status = {"takvim": "değişmedi", "sablonlar": "değişmedi"}
     takvim_url = None
     pdf_bytes = b""
-    with httpx.Client(
-        timeout=30.0, follow_redirects=True, headers=HTTP_HEADERS
-    ) as client:
+    with http_client() as client:
         print("1. Bölüm duyurularında İME takvim duyurusu aranıyor...")
         announcement_url = find_takvim_announcement_url(client)
         if announcement_url:
@@ -339,65 +354,31 @@ def ingest_all(force: bool = False) -> dict[str, str]:
         if takvim_url:
             print(f"3. İME Takvimi PDF'i bulundu: {takvim_url}")
             file_hash = hashlib.sha256(pdf_bytes).hexdigest()
-            existing = (
-                db.query(Document)
-                .filter(
-                    Document.doc_type == "takvim",
-                    Document.file_hash == file_hash,
-                    Document.is_active.is_(True),
-                )
-                .first()
-            )
-
-            chunks_data: list[dict] = []
-            if not (existing and not force):
-                chunks_data, academic_year = parse_takvim_chunks(pdf_bytes)
-
-            if existing and not force:
+            if find_active_document(db, "takvim", file_hash) and not force:
                 print("   -> Akademik Takvim zaten güncel, atlandı (yeniden işlemek için --force).")
-            elif len(chunks_data) < MIN_TAKVIM_CHUNKS:
-                # PDF biçimi değişmiş olabilir; çalışan takvimi bozma
-                print(
-                    f"UYARI: Takvimden yalnızca {len(chunks_data)} parça çıktı; "
-                    "mevcut takvim korunuyor."
-                )
-                status["takvim"] = "hata: ayrıştırılamadı"
             else:
-                print(
-                    f"   -> Takvim {len(chunks_data)} parçaya ayrıldı, vektörleştiriliyor..."
-                )
-                model = get_embedding_model()  # API içinde zaten yüklüyse aynı model
-                embeddings = model.encode(
-                    [c["content"] for c in chunks_data], normalize_embeddings=True
-                )
-
-                db.query(Document).filter(
-                    Document.doc_type == "takvim", Document.is_active.is_(True)
-                ).update({"is_active": False})
-
-                new_doc = Document(
-                    doc_type="takvim",
-                    title="İME Akademik Takvimi",
-                    source_url=takvim_url,
-                    file_hash=file_hash,
-                    academic_year=academic_year,
-                    raw_pdf=pdf_bytes,
-                    is_active=True,
-                )
-                db.add(new_doc)
-                db.flush()
-
-                for item, emb in zip(chunks_data, embeddings):
-                    db.add(
-                        DocumentChunk(
-                            document_id=new_doc.id,
-                            article_no=item["article_no"],
-                            content=item["content"],
-                            embedding=emb.tolist(),
-                        )
+                chunks_data, academic_year = parse_takvim_chunks(pdf_bytes)
+                if len(chunks_data) < MIN_TAKVIM_CHUNKS:
+                    # PDF biçimi değişmiş olabilir; çalışan takvimi bozma
+                    print(
+                        f"UYARI: Takvimden yalnızca {len(chunks_data)} parça çıktı; "
+                        "mevcut takvim korunuyor."
                     )
-                print("   -> Akademik Takvim veritabanına kaydedildi.")
-                status["takvim"] = "güncellendi"
+                    status["takvim"] = "hata: ayrıştırılamadı"
+                else:
+                    print(f"   -> Takvim {len(chunks_data)} parçaya ayrıldı, vektörleştiriliyor...")
+                    save_document_version(
+                        db,
+                        doc_type="takvim",
+                        title="İME Akademik Takvimi",
+                        source_url=takvim_url,
+                        pdf_bytes=pdf_bytes,
+                        file_hash=file_hash,
+                        academic_year=academic_year,
+                        chunks=chunks_data,
+                    )
+                    print("   -> Akademik Takvim veritabanına kaydedildi.")
+                    status["takvim"] = "güncellendi"
         else:
             print(
                 "UYARI: Duyurularda İME takvim PDF'i bulunamadı; "

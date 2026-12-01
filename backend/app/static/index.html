@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>İME Asistanı · Bilgisayar Mühendisliği</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3">
-  <script src="/static/app.js?v=3" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=9">
+  <script src="/static/app.js?v=9" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -17,7 +17,7 @@
       </div>
     </div>
     <button id="faq-open" class="btn btn-outline" type="button" aria-haspopup="dialog">
-      Sıkça Sorulan Sorular
+      Sorulan Sorular
     </button>
   </header>
 
@@ -47,22 +47,27 @@
     <button id="send" class="btn btn-primary" type="submit">Gönder</button>
   </form>
   <p class="disclaimer">Bu asistan bilgilendirme amaçlıdır. Kesin karar ve özel durumlar için
-    Bölüm İME Komisyonu'na başvurun. Sorular anonim olarak kaydedilir.</p>
+    Bölüm İME Komisyonu'na başvurun. Sorular anonim olarak kaydedilir ve buraya sorulan
+    bütün sorular İME Komisyonu tarafından görülür.</p>
 
   <div id="faq-panel" class="faq-panel" role="dialog" aria-modal="true" aria-labelledby="faq-title" hidden>
     <div class="faq-sheet">
       <header class="faq-head">
-        <h2 id="faq-title">Sıkça Sorulan Sorular</h2>
+        <h2 id="faq-title">Sorulan Sorular</h2>
         <button id="faq-close" class="btn btn-ghost" type="button" aria-label="Kapat">✕</button>
       </header>
       <div class="faq-tools">
-        <label for="faq-search" class="sr-only">SSS'de ara</label>
+        <div id="faq-sort" class="sort-toggle" role="group" aria-label="Sıralama">
+          <button type="button" data-sort="count" aria-pressed="true">En çok sorulan</button>
+          <button type="button" data-sort="recent" aria-pressed="false">En son sorulan</button>
+        </div>
+        <label for="faq-search" class="sr-only">Sorularda ara</label>
         <input id="faq-search" type="search" placeholder="Sorularda ara…">
         <div id="faq-filters" class="filters" role="group" aria-label="Kategori"></div>
       </div>
       <p id="faq-status" class="muted faq-status"></p>
       <div id="faq-list" class="faq-list"></div>
-      <p class="muted faq-note">Liste öğrencilerin sorduğu sorulardan her gece güncellenir.</p>
+      <p class="muted faq-note">Liste, öğrencilerin sorduğu ve asistanın cevapladığı sorulardan oluşur.</p>
     </div>
   </div>
 </body>

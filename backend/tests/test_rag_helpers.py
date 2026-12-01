@@ -68,3 +68,13 @@ def test_no_document_card_for_ordinary_questions():
     assert _requested("Takvime göre başvuru ne zaman?") == []
     assert _requested("Yönergeye göre devamsızlık sınırı kaç gün?") == []
     assert _requested("final raporu şablonu nerede?") == []  # belge adı geçmiyor
+
+
+def test_requested_documents_with_capital_turkish_i():
+    """Soru "İ" ile başlasa da eşleşmeli ("İndir" -> "indir")."""
+    from app.services.rag_service import find_requested_documents, tr_lower
+
+    assert tr_lower("İşbirliği PROTOKOLÜ") == "işbirliği protokolü"
+    links = [{"id": "belge-1", "name": "Yönerge", "file_path": "https://x/y.pdf",
+              "file_format": "PDF", "doc_type": "yonerge"}]
+    assert [d["id"] for d in find_requested_documents("YÖNERGEYİ İNDİR", links)] == ["belge-1"]

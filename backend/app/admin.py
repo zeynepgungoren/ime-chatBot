@@ -1,4 +1,4 @@
-"""Yönetici API'si: soru analizi, SSS yönetimi ve gece görevi.
+"""Yönetici API'si: soru analizi, soru üzerinden SSS düzenleme ve gece görevi.
 
 Erişim .env'deki ADMIN_TOKEN ile korunur ("Authorization: Bearer <token>").
 ADMIN_TOKEN tanımlı değilse yönetici uçları tamamen kapalıdır (404).
@@ -13,10 +13,17 @@ from typing import Annotated
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import FaqItem, NightlyRun, QuestionLog
-from app.scripts.nightly import NightlyAlreadyRunning, is_nightly_running, run_nightly
+from app.scripts.nightly import (
+    NightlyAlreadyRunning,
+    email_alerts_recipient,
+    is_nightly_running,
+    run_nightly,
+    send_test_email,
+)
 from app.services.faq_service import (
     SOURCE_SEPARATOR,
     current_state,
+    faq_for_log,
     is_stale,
     normalize_question,
     restore_bot_answer,
@@ -132,8 +139,9 @@ def _escape_like(text: str) -> str:
 @router.get("/questions")
 def questions(
     db: DbSession,
-    days: int = Query(30, ge=1, le=365),
+    days: int = Query(30, ge=1, le=3650),
     status: str = Query("all", pattern="^(all|answered|unanswered)$"),
+    faq: str = Query("all", pattern="^(all|listed|hidden|none)$"),
     search: str = Query("", max_length=200),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -141,7 +149,9 @@ def questions(
     """Sorulan sorular ve botun verdiği cevaplar (en yeni üstte), denetim için.
 
     Kayıtlar değiştirilmez: botun o gün ne söylediğinin kaydıdır. Yanlış bir
-    cevap, sorunun bağlı olduğu SSS başlığında düzeltilir (faq_id).
+    cevap, sorunun bağlı olduğu SSS başlığında düzeltilir (faq_id); her kayıtla
+    birlikte o başlığın durumu da döner.
+    faq: listed = SSS'de görünen, hidden = SSS'de gizli, none = başlığa bağlı değil.
     """
     since = datetime.utcnow() - timedelta(days=days)
     query = db.query(QuestionLog).filter(QuestionLog.created_at >= since)
@@ -149,6 +159,12 @@ def questions(
         query = query.filter(QuestionLog.is_answered.is_(True))
     elif status == "unanswered":
         query = query.filter(QuestionLog.is_answered.is_(False))
+    if faq == "none":
+        query = query.filter(QuestionLog.faq_id.is_(None))
+    elif faq in ("listed", "hidden"):
+        query = query.join(FaqItem, QuestionLog.faq_id == FaqItem.id).filter(
+            FaqItem.is_approved.is_(faq == "listed")
+        )
     if search.strip():
         pattern = f"%{_escape_like(search.strip())}%"
         query = query.filter(
@@ -162,12 +178,13 @@ def questions(
     logs = query.order_by(QuestionLog.created_at.desc()).offset(offset).limit(limit).all()
     faq_ids = {log.faq_id for log in logs if log.faq_id is not None}
     faqs = {f.id: f for f in db.query(FaqItem).filter(FaqItem.id.in_(faq_ids))} if faq_ids else {}
+    active_doc_ids, template_paths = current_state(db)
 
     def faq_info(faq_id: int | None) -> dict | None:
         f = faqs.get(faq_id) if faq_id is not None else None
         if f is None:
             return None
-        return {"id": f.id, "question": f.question, "is_manual": bool(f.is_manual)}
+        return _faq_dict(f, is_stale(f, active_doc_ids, template_paths))
 
     return {
         "total": total,
@@ -204,12 +221,36 @@ def _faq_dict(f: FaqItem, stale: bool) -> dict:
     }
 
 
-@router.get("/faq")
-def admin_faq(db: DbSession):
-    """Bütün SSS başlıkları (gizliler ve bayat olanlar dahil)."""
-    active_doc_ids, template_paths = current_state(db)
-    items = db.query(FaqItem).order_by(FaqItem.ask_count.desc(), FaqItem.id).all()
-    return [_faq_dict(f, is_stale(f, active_doc_ids, template_paths)) for f in items]
+class FaqUpdate(BaseModel):
+    is_approved: bool | None = None
+    # Yöneticinin cevabı; verilirse botun cevabının yerine geçer
+    answer: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+@router.post("/questions/{log_id}/faq")
+def update_question_faq(log_id: int, payload: FaqUpdate, db: DbSession):
+    """Sorunun SSS başlığını düzenler veya gizler/gösterir.
+
+    Soru henüz bir başlığa bağlı değilse önce bu sorudan bir başlık açılır
+    (neredeyse aynı soru zaten başlıksa ona bağlanır). Böylece yönetici her
+    soruyu, gece görevini beklemeden düzeltebilir veya gizleyebilir.
+    """
+    log = db.get(QuestionLog, log_id)
+    if log is None:
+        raise HTTPException(status_code=404, detail="Soru kaydı bulunamadı.")
+    answer = payload.answer.strip() if payload.answer is not None else None
+    if payload.answer is not None and not answer:
+        raise HTTPException(status_code=422, detail="Cevap boş olamaz.")
+    created = log.faq_id is None
+    item = faq_for_log(db, log)
+    if answer is not None:
+        set_manual_answer(db, item, answer)
+        if created and payload.is_approved is None:
+            item.is_approved = True  # Yöneticinin cevabı yazıldı: yayınlanabilir
+    if payload.is_approved is not None:
+        item.is_approved = payload.is_approved
+    db.commit()
+    return _faq_response(db, item)
 
 
 def _get_faq(db: Session, faq_id: int) -> FaqItem:
@@ -222,12 +263,6 @@ def _get_faq(db: Session, faq_id: int) -> FaqItem:
 def _faq_response(db: Session, item: FaqItem) -> dict:
     active_doc_ids, template_paths = current_state(db)
     return _faq_dict(item, is_stale(item, active_doc_ids, template_paths))
-
-
-class FaqUpdate(BaseModel):
-    is_approved: bool | None = None
-    # Yöneticinin cevabı; verilirse botun cevabının yerine geçer
-    answer: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
 @router.patch("/faq/{faq_id}")
@@ -280,3 +315,28 @@ def trigger_nightly(background_tasks: BackgroundTasks):
         raise HTTPException(status_code=409, detail="Gece görevi zaten çalışıyor.")
     background_tasks.add_task(_run_manually)
     return {"status": "başlatıldı"}
+
+
+@router.get("/email-alerts")
+def email_alerts():
+    """Gece görevi hata verirse uyarı e-postası gidecek mi, kime."""
+    to = email_alerts_recipient()
+    return {"configured": to is not None, "to": to}
+
+
+@router.post("/email-alerts/test")
+def test_email_alert():
+    """Ayarları denemek için test e-postası gönderir. Hata mesajı (ör. yanlış şifre)
+    olduğu gibi döner ki ayar hatası gerçek bir hata gecesinden önce görülsün."""
+    if not email_alerts_recipient():
+        raise HTTPException(
+            status_code=400,
+            detail="E-posta ayarları eksik: .env içinde SMTP_HOST ve ALERT_EMAIL_TO tanımlanmalı.",
+        )
+    try:
+        to = send_test_email()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Test e-postası gönderilemedi: {exc.__class__.__name__}: {exc}"
+        ) from exc
+    return {"sent_to": to}

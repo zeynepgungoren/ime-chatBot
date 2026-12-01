@@ -17,7 +17,7 @@ def client(monkeypatch):
     logged = []
     monkeypatch.setattr(main, "embed_query", lambda q: [0.0] * 1024)
     monkeypatch.setattr(main, "generate_chat_response", lambda db, q, query_vec=None, **kw: dict(ANSWER))
-    monkeypatch.setattr(main, "log_question", lambda *args, **kw: logged.append(args))
+    monkeypatch.setattr(main, "record_question", lambda *args, **kw: logged.append(args))
     # Gerçek fonksiyon geçmiş yoksa dil modelini çağırmaz; geçmiş varsa testler taklit eder
     monkeypatch.setattr(main, "condense_question",
                         lambda q, h: q if not h else "Makine Mühendisliği için İME kontenjanı kaç?")

@@ -28,6 +28,7 @@ from app.services.rag_service import answer_question, condense_question  # noqa:
 
 QUESTIONS_FILE = Path(__file__).with_name("questions.yaml")
 NO_ANSWER_MARKER = "hüküm bulunmamaktadır"
+OUT_OF_SCOPE_MARKER = "kapsamında değildir"
 
 
 def _norm(text: str) -> str:
@@ -46,6 +47,15 @@ def check(case: dict, result: dict) -> list[str]:
     """Başarısız kontrollerin açıklamalarını döndürür (boşsa geçti)."""
     errors = []
     answer = _norm(result["answer"])
+
+    if case.get("out_of_scope"):
+        if OUT_OF_SCOPE_MARKER not in answer:
+            errors.append('"İME kapsamında değildir" demesi bekleniyordu')
+        if NO_ANSWER_MARKER in answer:
+            errors.append("İME dışı soruya 'hüküm yok' cümlesi verilmemeliydi")
+        if result["sources"]:
+            errors.append(f"kaynak verilmemesi bekleniyordu: {result['sources']}")
+        return errors
 
     if case.get("unanswerable"):
         if NO_ANSWER_MARKER not in answer:

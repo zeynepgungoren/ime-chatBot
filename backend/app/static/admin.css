@@ -36,12 +36,6 @@ th { font-size: 12px; text-transform: uppercase; letter-spacing: .3px; color: va
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.when { white-space: nowrap; color: var(--muted); }
 
-.faq-admin { display: flex; flex-direction: column; }
-.faq-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--border); }
-.faq-row.hidden-item .faq-q { color: var(--muted); text-decoration: line-through; }
-.faq-row .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.faq-row details { margin-top: 6px; font-size: 14px; }
-.faq-row summary { cursor: pointer; color: var(--primary); font-size: 13px; }
 .tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; margin-right: 4px; background: var(--primary-soft); color: var(--primary); }
 .tag.danger { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
 .btn-small { font-size: 13px; padding: 6px 10px; flex: none; }
@@ -58,21 +52,36 @@ td.when { white-space: nowrap; color: var(--muted); }
 }
 .filters input { flex: 1 1 220px; }
 .log-list { display: flex; flex-direction: column; }
-.log { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.log { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.log-body { flex: 1; min-width: 0; }
+.log.hidden-item .log-q { color: var(--muted); }
+.log-faq { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); }
+.log-faq .meta { margin-bottom: 0; }
+.log-faq details { margin-top: 4px; font-size: 14px; }
+.log-faq summary { cursor: pointer; color: var(--primary); font-size: 13px; }
 .log .meta { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .log .when { margin-right: 6px; }
 .log-q { font-weight: 600; }
 .log-a, .faq-a { margin: 4px 0 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sources { font-size: 12px; color: var(--muted); margin-top: 4px; }
-.link-btn {
-  font: inherit; font-size: 12px; background: none; border: 0; padding: 0; margin-left: 6px;
-  color: var(--primary); cursor: pointer; text-decoration: underline;
-}
 #q-more { margin-top: 12px; }
 
 /* SSS düzenleme */
-.faq-body { flex: 1; min-width: 0; }
-.faq-actions { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.action-menu { position: relative; flex: none; }
+.action-menu summary { list-style: none; cursor: pointer; user-select: none; }
+.action-menu summary::-webkit-details-marker { display: none; }
+.action-menu summary::after { content: " ▾"; }
+.action-menu .menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; min-width: 190px;
+  display: flex; flex-direction: column; padding: 4px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+}
+.action-menu .menu button {
+  font: inherit; font-size: 14px; text-align: left; padding: 8px 10px; border: 0; border-radius: 7px;
+  background: none; color: inherit; cursor: pointer; white-space: nowrap;
+}
+.action-menu .menu button:hover, .action-menu .menu button:focus-visible { background: var(--primary-soft); color: var(--primary); }
+.action-menu .menu button:disabled { opacity: .5; cursor: default; }
 .faq-edit { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .faq-edit label { font-size: 13px; font-weight: 600; }
 .faq-edit textarea {
@@ -80,10 +89,9 @@ td.when { white-space: nowrap; color: var(--muted); }
   border: 1px solid var(--border); background: var(--bg); color: inherit;
 }
 .faq-edit .actions { display: flex; gap: 6px; }
-.faq-row.highlight { background: var(--primary-soft); transition: background .3s; }
 .tag.ok { background: color-mix(in srgb, #12805c 15%, transparent); color: #12805c; }
 @media (prefers-color-scheme: dark) { .tag.ok { color: #4cc79b; } }
 @media (max-width: 640px) {
-  .faq-row { flex-direction: column; }
-  .faq-actions { flex-direction: row; flex-wrap: wrap; }
+  .log { flex-direction: column; }
+  .action-menu { align-self: flex-end; }
 }
