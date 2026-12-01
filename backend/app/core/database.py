@@ -19,7 +19,19 @@ DATABASE_URL = (
     f"@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
 )
 
-engine = create_engine(DATABASE_URL, echo=False)
+# Veritabanı kapalıyken istekler uzun süre takılmasın: bağlantı kurma 5 sn'de
+# vazgeçer ve OperationalError olur (main.py bunu 503 mesajına çevirir).
+# pool_pre_ping: veritabanı yeniden başladıktan sonra havuzdaki kopuk
+# bağlantılar kullanılmadan önce fark edilip yenilenir.
+DB_CONNECT_TIMEOUT_SECONDS = 5
+
+engine = create_engine(
+    DATABASE_URL,
+    echo=False,
+    pool_pre_ping=True,
+    pool_timeout=DB_CONNECT_TIMEOUT_SECONDS,
+    connect_args={"connect_timeout": DB_CONNECT_TIMEOUT_SECONDS},
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
