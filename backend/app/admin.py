@@ -13,7 +13,13 @@ from typing import Annotated
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import FaqItem, NightlyRun, QuestionLog
-from app.scripts.nightly import NightlyAlreadyRunning, is_nightly_running, run_nightly
+from app.scripts.nightly import (
+    NightlyAlreadyRunning,
+    email_alerts_recipient,
+    is_nightly_running,
+    run_nightly,
+    send_test_email,
+)
 from app.services.faq_service import (
     SOURCE_SEPARATOR,
     current_state,
@@ -309,3 +315,28 @@ def trigger_nightly(background_tasks: BackgroundTasks):
         raise HTTPException(status_code=409, detail="Gece görevi zaten çalışıyor.")
     background_tasks.add_task(_run_manually)
     return {"status": "başlatıldı"}
+
+
+@router.get("/email-alerts")
+def email_alerts():
+    """Gece görevi hata verirse uyarı e-postası gidecek mi, kime."""
+    to = email_alerts_recipient()
+    return {"configured": to is not None, "to": to}
+
+
+@router.post("/email-alerts/test")
+def test_email_alert():
+    """Ayarları denemek için test e-postası gönderir. Hata mesajı (ör. yanlış şifre)
+    olduğu gibi döner ki ayar hatası gerçek bir hata gecesinden önce görülsün."""
+    if not email_alerts_recipient():
+        raise HTTPException(
+            status_code=400,
+            detail="E-posta ayarları eksik: .env içinde SMTP_HOST ve ALERT_EMAIL_TO tanımlanmalı.",
+        )
+    try:
+        to = send_test_email()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Test e-postası gönderilemedi: {exc.__class__.__name__}: {exc}"
+        ) from exc
+    return {"sent_to": to}

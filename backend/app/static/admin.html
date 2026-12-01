@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>Yönetici · İME Asistanı</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5">
-  <link rel="stylesheet" href="/static/admin.css?v=5">
-  <script src="/static/admin.js?v=5" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <link rel="stylesheet" href="/static/admin.css?v=7">
+  <script src="/static/admin.js?v=7" defer></script>
 </head>
 <body class="admin">
   <header class="topbar">
@@ -103,6 +103,14 @@
             birkaç dakika sürebilir ve Groq kotası harcar.</p>
           <p id="nightly-msg" class="muted" role="status"></p>
           <div id="runs"></div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <h3>Hata uyarısı e-postası</h3>
+            <button id="test-email" class="btn btn-outline btn-small" type="button">Test e-postası gönder</button>
+          </div>
+          <p id="email-status" class="muted"></p>
+          <p id="email-msg" class="muted" role="status"></p>
         </div>
       </section>
     </div>
