@@ -63,7 +63,7 @@ $("logout").addEventListener("click", () => logout());
 
 // ------------------------------------------------------------------ sekmeler
 
-const loaders = { summary: loadSummary, questions: loadQuestions, unanswered: loadUnanswered, faq: loadFaq, nightly: loadNightly };
+const loaders = { summary: loadSummary, questions: loadQuestions, unanswered: loadUnanswered, nightly: loadNightly };
 
 function initialTab() {
   const name = location.hash.slice(1);
@@ -109,10 +109,11 @@ async function loadSummary() {
     </tbody>`;
 }
 
-// ------------------------------------------------------- soru-cevap kayıtları
+// ------------------------------------------------- soru-cevap kayıtları ve SSS
 
 const Q_PAGE = 50;
 let qOffset = 0;
+const logsById = new Map();
 
 function sourcesHtml(sources) {
   return sources.length
@@ -120,36 +121,87 @@ function sourcesHtml(sources) {
     : "";
 }
 
-function logHtml(log) {
-  const faq = log.faq;
-  const faqLine = faq
-    ? `<div class="meta">SSS başlığı: ${escapeHtml(faq.question)}
-         ${faq.is_manual ? '<span class="tag ok">Yönetici cevabı</span>' : ""}
-         <button class="link-btn" type="button" data-faq="${faq.id}">${faq.is_manual ? "Başlığa git" : "Başlıkta düzelt"}</button></div>`
-    : "";
+function faqStatusHtml(log) {
+  const f = log.faq;
+  if (!f) {
+    return log.is_answered
+      ? `<span class="tag">SSS'de değil</span> Gece görevi bu soruyu bir başlığa ekler.`
+      : `<span class="tag">SSS'de değil</span> Cevaplanamadığı için SSS'de gösterilmez; cevap yazarsanız eklenir.`;
+  }
+  const others = f.ask_count > 1 ? ` · bu başlığa ${f.ask_count} soru bağlı` : "";
+  const edited = f.is_manual ? ` · yönetici düzenledi: ${fmtDate(f.edited_at)}` : "";
   return `
-    <article class="log">
-      <div class="meta">
-        <span class="when">${fmtDate(log.created_at)}</span>
-        ${log.is_answered ? '<span class="tag">Cevaplandı</span>' : '<span class="tag danger">Cevaplanamadı</span>'}
+    ${f.is_approved ? `<span class="tag ok">SSS'de görünüyor</span>` : `<span class="tag danger">SSS'de gizli</span>`}
+    ${f.is_manual ? '<span class="tag ok">Yönetici cevabı</span>' : ""}
+    ${f.needs_review ? '<span class="tag danger">Gözden geçirin: belge değişti</span>' : ""}
+    ${f.is_stale ? '<span class="tag danger">Bayat: gece görevi yenileyecek</span>' : ""}
+    ${others}${edited}`;
+}
+
+function faqAnswerHtml(log) {
+  const f = log.faq;
+  if (!f) return "";
+  // Başlık sorudan farklı yazılmışsa veya SSS'deki cevap bu kayıttaki cevaptan farklıysa göster
+  const title = f.question !== log.question
+    ? `<div class="meta">SSS başlığı: ${escapeHtml(f.question)}</div>` : "";
+  const answer = f.answer !== log.answer
+    ? `<details><summary>SSS'deki cevap${f.is_manual ? " (yönetici)" : ""}</summary><p class="faq-a">${escapeHtml(f.answer)}</p>${sourcesHtml(f.sources)}</details>`
+    : "";
+  return title + answer;
+}
+
+function logHtml(log) {
+  const f = log.faq;
+  const canToggle = f || log.is_answered; // cevaplanamayan ve başlığı olmayan soru zaten SSS'de yok
+  const hidden = f && !f.is_approved;
+  const editLabel = f?.needs_review ? "Gözden geçir" : (!f && !log.is_answered ? "Cevap yaz" : "Cevabı düzenle");
+  return `
+    <article class="log${hidden ? " hidden-item" : ""}" id="log-${log.id}">
+      <div class="log-body">
+        <div class="meta">
+          <span class="when">${fmtDate(log.created_at)}</span>
+          ${log.is_answered ? '<span class="tag">Cevaplandı</span>' : '<span class="tag danger">Cevaplanamadı</span>'}
+        </div>
+        <div class="log-q">${escapeHtml(log.question)}</div>
+        <div class="log-a">${escapeHtml(log.answer)}</div>
+        ${sourcesHtml(log.sources)}
+        <div class="log-faq">
+          <div class="meta">${faqStatusHtml(log)}</div>
+          ${faqAnswerHtml(log)}
+        </div>
+        <form class="faq-edit" hidden>
+          <label for="answer-${log.id}">SSS'de gösterilecek cevap</label>
+          <textarea id="answer-${log.id}" rows="6" maxlength="4000" required></textarea>
+          <div class="actions">
+            <button class="btn btn-primary btn-small" type="submit">Kaydet</button>
+            <button class="btn btn-outline btn-small" type="button" data-action="cancel">Vazgeç</button>
+          </div>
+          <p class="error-text" role="alert"></p>
+        </form>
       </div>
-      <div class="log-q">${escapeHtml(log.question)}</div>
-      <div class="log-a">${escapeHtml(log.answer)}</div>
-      ${sourcesHtml(log.sources)}
-      ${faqLine}
+      <details class="action-menu">
+        <summary class="btn btn-outline btn-small">İşlemler</summary>
+        <div class="menu" role="menu">
+          <button type="button" role="menuitem" data-action="edit">${editLabel}</button>
+          ${f?.is_manual ? '<button type="button" role="menuitem" data-action="restore">Botun cevabına dön</button>' : ""}
+          ${canToggle ? `<button type="button" role="menuitem" data-action="toggle">${hidden ? "SSS'de göster" : "SSS'de gizle"}</button>` : ""}
+        </div>
+      </details>
     </article>`;
 }
 
 async function loadQuestions(append = false) {
-  if (!append) qOffset = 0;
+  if (!append) { qOffset = 0; logsById.clear(); }
   const params = new URLSearchParams({
     days: $("q-days").value,
     status: $("q-status").value,
+    faq: $("q-faq").value,
     search: $("q-search").value.trim(),
     limit: String(Q_PAGE),
     offset: String(qOffset),
   });
   const data = await api(`/questions?${params}`);
+  data.items.forEach((log) => logsById.set(String(log.id), log));
   const html = data.items.map(logHtml).join("");
   if (append) $("q-list").insertAdjacentHTML("beforeend", html);
   else $("q-list").innerHTML = html || '<p class="muted">Bu filtreye uyan soru yok.</p>';
@@ -162,6 +214,25 @@ function showQuestionsError(err) {
   if (err.message !== "401") $("q-count").textContent = err.message;
 }
 
+// Başlık değişince ona bağlı, ekranda olan bütün soruları yenile
+function applyFaq(logId, faq) {
+  logsById.get(logId).faq = faq;
+  for (const [id, log] of logsById) {
+    if (id === logId || log.faq?.id === faq.id) {
+      log.faq = faq;
+      const el = $(`log-${id}`);
+      if (el) el.outerHTML = logHtml(log);
+    }
+  }
+}
+
+// Başlığı varsa onu, yoksa sorudan açılacak başlığı günceller
+function saveFaq(log, body) {
+  return log.faq
+    ? api(`/faq/${log.faq.id}`, { method: "PATCH", body: JSON.stringify(body) })
+    : api(`/questions/${log.id}/faq`, { method: "POST", body: JSON.stringify(body) });
+}
+
 $("q-filters").addEventListener("submit", (e) => {
   e.preventDefault();
   loadQuestions().catch(showQuestionsError);
@@ -170,92 +241,20 @@ $("q-filters").addEventListener("submit", (e) => {
 $("q-more").addEventListener("click", () => loadQuestions(true).catch(showQuestionsError));
 
 $("q-list").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button[data-faq]");
-  if (!btn) return;
-  await showTab("faq");
-  const row = $(`faq-${btn.dataset.faq}`);
-  if (!row) return;
-  row.scrollIntoView({ behavior: "smooth", block: "center" });
-  row.classList.add("highlight");
-  setTimeout(() => row.classList.remove("highlight"), 2000);
-});
-
-// ------------------------------------------------------- cevaplanamayanlar
-
-async function loadUnanswered() {
-  const rows = await api("/unanswered?days=30");
-  $("unanswered").innerHTML = rows.length ? `
-    <thead><tr><th>Soru</th><th class="num">Sayı</th><th>Son sorulma</th></tr></thead>
-    <tbody>${rows.map((r) => `
-      <tr><td>${escapeHtml(r.question)}</td><td class="num">${r.count}</td><td class="when">${fmtDate(r.last_asked_at)}</td></tr>`).join("")}
-    </tbody>` : '<tbody><tr><td class="muted">Son 30 günde cevaplanamayan soru yok.</td></tr></tbody>';
-}
-
-// ---------------------------------------------------------------------- SSS
-
-let faqById = new Map();
-
-function faqRowHtml(f) {
-  return `
-    <div class="faq-row${f.is_approved ? "" : " hidden-item"}" id="faq-${f.id}">
-      <div class="faq-body">
-        <div class="faq-q">${escapeHtml(f.question)}</div>
-        <div class="meta">
-          <span class="tag">${escapeHtml(f.category)}</span>
-          ${f.is_approved ? "" : '<span class="tag danger">Gizli</span>'}
-          ${f.is_stale ? '<span class="tag danger">Bayat</span>' : ""}
-          ${f.is_manual ? '<span class="tag ok">Yönetici cevabı</span>' : ""}
-          ${f.needs_review ? '<span class="tag danger">Gözden geçirin: belge değişti</span>' : ""}
-          ${f.ask_count} kez soruldu ·
-          ${f.is_manual ? `yönetici düzenledi: ${fmtDate(f.edited_at)}` : `cevap güncellendi: ${fmtDate(f.updated_at)}`}
-        </div>
-        <details><summary>Cevabı göster</summary><p class="faq-a">${escapeHtml(f.answer)}</p>${sourcesHtml(f.sources)}</details>
-        <form class="faq-edit" data-id="${f.id}" hidden>
-          <label for="answer-${f.id}">Yönetici cevabı</label>
-          <textarea id="answer-${f.id}" rows="6" maxlength="4000" required></textarea>
-          <div class="actions">
-            <button class="btn btn-primary btn-small" type="submit">Kaydet</button>
-            <button class="btn btn-outline btn-small" type="button" data-action="cancel">Vazgeç</button>
-          </div>
-          <p class="error-text" role="alert"></p>
-        </form>
-      </div>
-      <div class="faq-actions">
-        <button class="btn btn-outline btn-small" type="button" data-action="edit">
-          ${f.needs_review ? "Gözden geçir" : "Cevabı düzenle"}
-        </button>
-        ${f.is_manual ? '<button class="btn btn-outline btn-small" type="button" data-action="restore">Botun cevabına dön</button>' : ""}
-        <button class="btn btn-outline btn-small" type="button" data-action="toggle">
-          ${f.is_approved ? "Gizle" : "Göster"}
-        </button>
-      </div>
-    </div>`;
-}
-
-async function loadFaq() {
-  const items = await api("/faq");
-  faqById = new Map(items.map((f) => [String(f.id), f]));
-  $("faq-admin").innerHTML = items.length ? items.map(faqRowHtml).join("")
-    : '<p class="muted">Henüz SSS başlığı yok. Gece görevi sorulardan oluşturur.</p>';
-}
-
-function replaceFaqRow(item) {
-  faqById.set(String(item.id), item);
-  $(`faq-${item.id}`).outerHTML = faqRowHtml(item);
-}
-
-$("faq-admin").addEventListener("click", async (e) => {
   const btn = e.target.closest("button[data-action]");
   if (!btn) return;
-  const row = btn.closest(".faq-row");
-  const form = row.querySelector(".faq-edit");
-  const id = row.id.slice("faq-".length);
-  const item = faqById.get(id);
+  const card = btn.closest(".log");
+  const id = card.id.slice("log-".length);
+  const log = logsById.get(id);
+  const form = card.querySelector(".faq-edit");
   const action = btn.dataset.action;
+  const menu = btn.closest(".action-menu");
+  if (menu) menu.open = false; // seçimden sonra menü kapanır
 
   if (action === "edit") {
     form.hidden = false;
-    form.querySelector("textarea").value = item.answer;
+    // Cevaplanamayan sorunun "hüküm yok" cevabı yerine boş alan
+    form.querySelector("textarea").value = log.faq ? log.faq.answer : (log.is_answered ? log.answer : "");
     form.querySelector("textarea").focus();
     return;
   }
@@ -271,31 +270,50 @@ $("faq-admin").addEventListener("click", async (e) => {
 
   btn.disabled = true;
   try {
-    const updated = action === "restore"
-      ? await api(`/faq/${id}/restore-bot-answer`, { method: "POST" })
-      : await api(`/faq/${id}`, { method: "PATCH", body: JSON.stringify({ is_approved: !item.is_approved }) });
-    replaceFaqRow(updated);
+    const faq = action === "restore"
+      ? await api(`/faq/${log.faq.id}/restore-bot-answer`, { method: "POST" })
+      : await saveFaq(log, { is_approved: log.faq ? !log.faq.is_approved : false });
+    applyFaq(id, faq);
   } catch (err) {
     btn.disabled = false;
     if (err.message !== "401") alert(err.message);
   }
 });
 
-$("faq-admin").addEventListener("submit", async (e) => {
+// Aynı anda tek menü açık kalsın; menü dışına tıklayınca kapansın
+document.addEventListener("click", (e) => {
+  document.querySelectorAll(".action-menu[open]").forEach((m) => {
+    if (!m.contains(e.target)) m.open = false;
+  });
+});
+
+$("q-list").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target.closest(".faq-edit");
+  const id = form.closest(".log").id.slice("log-".length);
   const answer = form.querySelector("textarea").value.trim();
   const error = form.querySelector(".error-text");
   if (!answer) { error.textContent = "Cevap boş olamaz."; return; }
   const submit = form.querySelector("button[type=submit]");
   submit.disabled = true;
   try {
-    replaceFaqRow(await api(`/faq/${form.dataset.id}`, { method: "PATCH", body: JSON.stringify({ answer }) }));
+    applyFaq(id, await saveFaq(logsById.get(id), { answer }));
   } catch (err) {
     submit.disabled = false;
     if (err.message !== "401") error.textContent = err.message;
   }
 });
+
+// ------------------------------------------------------- cevaplanamayanlar
+
+async function loadUnanswered() {
+  const rows = await api("/unanswered?days=30");
+  $("unanswered").innerHTML = rows.length ? `
+    <thead><tr><th>Soru</th><th class="num">Sayı</th><th>Son sorulma</th></tr></thead>
+    <tbody>${rows.map((r) => `
+      <tr><td>${escapeHtml(r.question)}</td><td class="num">${r.count}</td><td class="when">${fmtDate(r.last_asked_at)}</td></tr>`).join("")}
+    </tbody>` : '<tbody><tr><td class="muted">Son 30 günde cevaplanamayan soru yok.</td></tr></tbody>';
+}
 
 // -------------------------------------------------------------- gece görevi
 

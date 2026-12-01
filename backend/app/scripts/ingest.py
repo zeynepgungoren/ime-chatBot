@@ -3,52 +3,117 @@ import re
 import sys
 from urllib.parse import urljoin
 
-import fitz  # PyMuPDF
 import httpx
+import pymupdf
 from app.core.database import SessionLocal
 from app.models.document import Document, DocumentChunk
-from app.services.rag_service import get_embedding_model
+from app.services.rag_service import get_embedding_model, tr_lower
 from bs4 import BeautifulSoup
 from sqlalchemy.orm import Session
 
 IME_PAGE_URL = "https://ceng.balikesir.edu.tr/isletmede-mesleki-egitim"
+HTTP_HEADERS = {"User-Agent": "BAUN-CENG-IME-Asistani/1.0"}
 # Mevcut yönergeden 35 parça çıkıyor; bunun çok altı ayrıştırmanın bozulduğunu gösterir
 MIN_YONERGE_CHUNKS = 10
 
 
+def http_client() -> httpx.Client:
+    return httpx.Client(timeout=30.0, follow_redirects=True, headers=HTTP_HEADERS)
+
+
+def download_pdf(client: httpx.Client, url: str) -> bytes:
+    resp = client.get(url)
+    resp.raise_for_status()
+    if not resp.content.startswith(b"%PDF"):
+        raise ValueError(f"İndirilen dosya PDF değil: {url}")
+    return resp.content
+
+
+def pdf_text(pdf_bytes: bytes) -> str:
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        return "\n".join(str(page.get_text("text")) for page in doc)
+
+
+def find_active_document(db: Session, doc_type: str, file_hash: str) -> Document | None:
+    """Aynı içerikli (hash) aktif belge varsa onu döndürür (değişmemiş demektir)."""
+    return (
+        db.query(Document)
+        .filter(
+            Document.doc_type == doc_type,
+            Document.file_hash == file_hash,
+            Document.is_active.is_(True),
+        )
+        .first()
+    )
+
+
+def save_document_version(
+    db: Session,
+    *,
+    doc_type: str,
+    title: str,
+    source_url: str,
+    pdf_bytes: bytes,
+    file_hash: str,
+    academic_year: str,
+    chunks: list[dict],
+) -> Document:
+    """Belgenin yeni sürümünü parçaları ve vektörleriyle ekler, eski sürümü pasife çeker.
+    Commit çağırana bırakılır (hata olursa hiçbir şey değişmesin diye)."""
+    # API içinde zaten yüklüyse aynı model kullanılır
+    embeddings = get_embedding_model().encode(
+        [c["content"] for c in chunks], normalize_embeddings=True
+    )
+    db.query(Document).filter(
+        Document.doc_type == doc_type, Document.is_active.is_(True)
+    ).update({"is_active": False})
+
+    doc = Document(
+        doc_type=doc_type,
+        title=title,
+        source_url=source_url,
+        file_hash=file_hash,
+        academic_year=academic_year,
+        raw_pdf=pdf_bytes,
+        is_active=True,
+    )
+    db.add(doc)
+    db.flush()
+    db.add_all(
+        DocumentChunk(
+            document_id=doc.id,
+            article_no=item["article_no"],
+            content=item["content"],
+            embedding=emb.tolist(),
+        )
+        for item, emb in zip(chunks, embeddings)
+    )
+    return doc
+
+
 def fetch_yonerge_pdf_bytes() -> tuple[bytes, str]:
     """İME web sayfasından güncel yönerge PDF bağlantısını bulur ve belleğe indirir."""
-    headers = {"User-Agent": "BAUN-CENG-IME-Asistani/1.0"}
-    with httpx.Client(timeout=30.0, follow_redirects=True, headers=headers) as client:
+    with http_client() as client:
         page_resp = client.get(IME_PAGE_URL)
         page_resp.raise_for_status()
 
         soup = BeautifulSoup(page_resp.text, "html.parser")
         pdf_url = None
-
         for link in soup.find_all("a", href=True):
-            text = link.get_text(strip=True).lower()
+            text = tr_lower(link.get_text(strip=True))
             href = str(link.get("href") or "")
-            if ("yönerge" in text or "yonerge" in text) and href.lower().endswith(
-                ".pdf"
-            ):
+            if ("yönerge" in text or "yonerge" in text) and href.lower().endswith(".pdf"):
                 pdf_url = urljoin(IME_PAGE_URL, href)
                 break
 
         if not pdf_url:
             raise ValueError("İME sayfasında yönerge PDF bağlantısı bulunamadı.")
-
-        pdf_resp = client.get(pdf_url)
-        pdf_resp.raise_for_status()
-        if not pdf_resp.content.startswith(b"%PDF"):
-            raise ValueError(f"İndirilen yönerge dosyası PDF değil: {pdf_url}")
-        return pdf_resp.content, pdf_url
+        return download_pdf(client, pdf_url), pdf_url
 
 
 def parse_pdf_to_chunks(pdf_bytes: bytes) -> list[dict]:
     """Bellekteki PDF baytlarını madde/bent sınırlarına göre parçalar."""
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    return chunk_yonerge_text("\n".join(str(page.get_text("text")) for page in doc))
+    return chunk_yonerge_text(pdf_text(pdf_bytes))
 
 
 def chunk_yonerge_text(full_text: str) -> list[dict]:
@@ -163,17 +228,7 @@ def ingest_yonerge(force: bool = False) -> str:
 
     db: Session = SessionLocal()
     try:
-        existing = (
-            db.query(Document)
-            .filter(
-                Document.doc_type == "yonerge",
-                Document.file_hash == file_hash,
-                Document.is_active == True,
-            )
-            .first()
-        )
-
-        if existing and not force:
+        if find_active_document(db, "yonerge", file_hash) and not force:
             print("Yönerge zaten güncel (hash eşleşti), işlem yapılmadı (yeniden işlemek için --force).")
             return "değişmedi"
 
@@ -187,38 +242,17 @@ def ingest_yonerge(force: bool = False) -> str:
                 "değişmiş olabilir. Mevcut yönerge korunuyor."
             )
 
-        print("3. Embedding modeli (BAAI/bge-m3) yükleniyor ve vektörler üretiliyor...")
-        model = get_embedding_model()  # API içinde zaten yüklüyse aynı model kullanılır
-        texts = [c["content"] for c in chunks_data]
-        embeddings = model.encode(texts, normalize_embeddings=True)
-
-        # Varsa eski aktif sürümü pasife çek
-        db.query(Document).filter(
-            Document.doc_type == "yonerge", Document.is_active == True
-        ).update({"is_active": False})
-
-        new_doc = Document(
+        print("3. Embedding modeli (BAAI/bge-m3) ile vektörler üretiliyor...")
+        save_document_version(
+            db,
             doc_type="yonerge",
             title="İME Uygulama Yönergesi",
             source_url=pdf_url,
+            pdf_bytes=pdf_bytes,
             file_hash=file_hash,
             academic_year="2025-2026",
-            raw_pdf=pdf_bytes,
-            is_active=True,
+            chunks=chunks_data,
         )
-        db.add(new_doc)
-        db.flush()
-
-        for item, emb in zip(chunks_data, embeddings):
-            db.add(
-                DocumentChunk(
-                    document_id=new_doc.id,
-                    article_no=item["article_no"],
-                    content=item["content"],
-                    embedding=emb.tolist(),
-                )
-            )
-
         db.commit()
         print("4. Yönerge PDF'i ve vektör parçaları veritabanına başarıyla kaydedildi.")
         return "güncellendi"

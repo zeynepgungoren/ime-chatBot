@@ -167,8 +167,9 @@ els.input.addEventListener("keydown", (e) => {
   }
 });
 
+// Cevap beklenirken örnek sorular ikinci bir istek göndermesin
 document.querySelectorAll(".examples .chip").forEach((chip) =>
-  chip.addEventListener("click", () => ask(chip.textContent.trim())));
+  chip.addEventListener("click", () => { if (!els.send.disabled) ask(chip.textContent.trim()); }));
 
 // --------------------------------------------------------------------- SSS
 

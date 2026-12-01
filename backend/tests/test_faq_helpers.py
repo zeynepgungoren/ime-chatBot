@@ -143,3 +143,9 @@ def test_is_stale_accepts_current_document_links():
     item = SimpleNamespace(source_document_ids=[], answer="Yönerge: https://x/yonerge-v2.pdf")
     assert not is_stale(item, {6}, {"https://x/yonerge-v2.pdf"})
     assert is_stale(item, {6}, {"https://x/yonerge-v1.pdf"})  # yönerge değişti
+
+
+def test_mask_personal_data_keeps_links():
+    # Belge adresindeki uzun sayı kişisel veri değildir; gizlenirse bağlantı bozulur
+    text = "PDF: https://x.edu.tr/uploads/1765445344295.pdf ve öğrenci no 201813709012"
+    assert mask_personal_data(text) == "PDF: https://x.edu.tr/uploads/1765445344295.pdf ve öğrenci no [gizlendi]"

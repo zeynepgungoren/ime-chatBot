@@ -5,7 +5,7 @@ from functools import lru_cache
 from app.models.document import Document, DocumentChunk, Template
 from groq import Groq
 from sentence_transformers import SentenceTransformer
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
 SYSTEM_PROMPT = """Sen Balıkesir Üniversitesi Bilgisayar Mühendisliği Bölümü İşletmede Mesleki Eğitim (İME) Resmi Asistanısın.
 Görevin, öğrencilerin İME ile ilgili sorularını YALNIZCA aşağıda sana verilen resmi bağlam (yönerge ve takvim) metinlerine dayanarak yanıtlamaktır.
@@ -47,8 +47,16 @@ def embed_query(query: str) -> list[float]:
     return get_embedding_model().encode(query, normalize_embeddings=True).tolist()
 
 
+@lru_cache(maxsize=1)
 def get_groq_client() -> Groq:
+    # Tek istemci: bağlantı havuzu istekler arasında yeniden kullanılır
     return Groq(api_key=os.getenv("GROQ_API_KEY"))
+
+
+def tr_lower(text: str) -> str:
+    """Türkçe küçük harf. str.lower() "İ"yi "i̇" (i + birleşik nokta) yaptığı için
+    "İşbirliği" -> "işbirliği" eşleşmesi bozuluyordu; İ/I önce elle çevrilir."""
+    return text.replace("İ", "i").replace("I", "ı").lower()
 
 
 def get_groq_model() -> str:
@@ -93,20 +101,21 @@ def condense_question(question: str, history: list[dict]) -> str:
 
 
 def retrieve_relevant_chunks(
-    db: Session, query: str, top_k: int = 5, query_vec: list[float] | None = None
+    db: Session, query: str, top_k: int = RETRIEVAL_TOP_K, query_vec: list[float] | None = None
 ) -> list[DocumentChunk]:
     if query_vec is None:
         query_vec = embed_query(query)
 
-    results = (
+    return (
         db.query(DocumentChunk)
-        .join(Document, DocumentChunk.document_id == Document.id)
+        .join(DocumentChunk.document)
+        # Kaynak adı için her parçanın belgesi gerekir; ayrı sorgu yerine aynı sorguda
+        .options(contains_eager(DocumentChunk.document))
         .filter(Document.is_active.is_(True))
         .order_by(DocumentChunk.embedding.cosine_distance(query_vec))
         .limit(top_k)
         .all()
     )
-    return results
 
 
 def _keyword_in_query(keyword: str, query_lower: str) -> bool:
@@ -116,12 +125,12 @@ def _keyword_in_query(keyword: str, query_lower: str) -> bool:
 
 def find_matching_templates(db: Session, query: str) -> list[dict]:
     """Soruyla en çok anahtar kelimesi eşleşen şablon(lar)ı döndürür."""
-    query_lower = query.lower()
+    query_lower = tr_lower(query)
     scored: list[tuple[int, Template]] = []
 
     for tpl in db.query(Template).all():
         keywords = {
-            k.strip().lower() for k in (tpl.keywords or "").split(",") if k.strip()
+            tr_lower(k.strip()) for k in (tpl.keywords or "").split(",") if k.strip()
         }
         score = sum(1 for kw in keywords if _keyword_in_query(kw, query_lower))
         if score:
@@ -191,7 +200,7 @@ def active_document_links(db: Session) -> list[dict]:
 
 def find_requested_documents(query: str, links: list[dict]) -> list[dict]:
     """Soruda yönerge/takvimin kendisi (bağlantısı, PDF'i) isteniyorsa o belgeler."""
-    query_lower = query.lower()
+    query_lower = tr_lower(query)
     if not any(_keyword_in_query(kw, query_lower) for kw in DOCUMENT_LINK_KEYWORDS):
         return []
     return [
@@ -206,8 +215,7 @@ def find_requested_documents(query: str, links: list[dict]) -> list[dict]:
 
 def _normalize_for_match(text: str) -> str:
     """Kaynak eşleştirmesi için: Türkçe küçük harf, tüm tire türleri '-'."""
-    text = text.replace("İ", "i").replace("I", "ı").lower()
-    return re.sub(r"[‐-―−]", "-", text)
+    return re.sub(r"[‐-―−]", "-", tr_lower(text))
 
 
 def build_citation(chunk: DocumentChunk) -> tuple[str, str]:
@@ -254,7 +262,7 @@ def answer_question(
 ) -> dict:
     """Cevap üretir. API alanlarına ek olarak cevabın dayandığı belgelerin
     id'lerini (source_document_ids) döndürür; SSS bayatlık kontrolü bunu kullanır."""
-    chunks = retrieve_relevant_chunks(db, question, top_k=RETRIEVAL_TOP_K, query_vec=query_vec)
+    chunks = retrieve_relevant_chunks(db, question, query_vec=query_vec)
     document_links = active_document_links(db)
     # Kartlar: istenen yönerge/takvim PDF'i önce, sonra eşleşen şablonlar
     matched_templates = find_requested_documents(question, document_links) + find_matching_templates(

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>Yönetici · İME Asistanı</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3">
-  <link rel="stylesheet" href="/static/admin.css?v=3">
-  <script src="/static/admin.js?v=3" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=5">
+  <link rel="stylesheet" href="/static/admin.css?v=5">
+  <script src="/static/admin.js?v=5" defer></script>
 </head>
 <body class="admin">
   <header class="topbar">
@@ -36,7 +36,6 @@
         <button role="tab" aria-selected="true" data-tab="summary">Özet</button>
         <button role="tab" aria-selected="false" data-tab="questions">Soru-Cevap Kayıtları</button>
         <button role="tab" aria-selected="false" data-tab="unanswered">Cevaplanamayan Sorular</button>
-        <button role="tab" aria-selected="false" data-tab="faq">SSS Yönetimi</button>
         <button role="tab" aria-selected="false" data-tab="nightly">Gece Görevi</button>
       </nav>
 
@@ -50,10 +49,13 @@
 
       <section id="tab-questions" class="tab" role="tabpanel" hidden>
         <div class="card">
-          <h3>Sorulan sorular ve botun cevapları</h3>
-          <p class="muted">Botun öğrencilere verdiği cevaplar, olduğu gibi. Kayıtlar değiştirilmez; yanlış bir
-            cevabı, sorunun bağlı olduğu SSS başlığında düzeltin. Henüz bir başlığa bağlanmamış sorular
-            gece görevinden sonra bağlanır.</p>
+          <h3>Sorulan sorular, botun cevapları ve SSS</h3>
+          <p class="muted">Botun öğrencilere verdiği cevaplar olduğu gibi saklanır. Her sorunun "İşlemler" menüsünden "Cevabı düzenle" ile
+            yazdığınız cevap ve "SSS'de gizle/göster" bu sorunun Sıkça Sorulan Sorular'daki başlığına uygulanır;
+            aynı başlığa bağlı bütün sorular birlikte değişir. Henüz SSS'de olmayan bir soruyu
+            düzenler veya gizlerseniz o sorudan bir başlık açılır.</p>
+          <p class="muted">Yönetici cevapları gece görevinde yeniden üretilmez; dayandığı belge değişirse
+            "Gözden geçirin" işareti çıkar.</p>
           <form id="q-filters" class="filters">
             <input id="q-search" type="search" placeholder="Soru veya cevapta ara" maxlength="200" aria-label="Ara">
             <select id="q-status" aria-label="Durum">
@@ -61,11 +63,18 @@
               <option value="answered">Cevaplanan</option>
               <option value="unanswered">Cevaplanamayan</option>
             </select>
+            <select id="q-faq" aria-label="SSS durumu">
+              <option value="all">SSS: tümü</option>
+              <option value="listed">SSS'de görünen</option>
+              <option value="hidden">SSS'de gizli</option>
+              <option value="none">SSS'de olmayan</option>
+            </select>
             <select id="q-days" aria-label="Dönem">
               <option value="7">Son 7 gün</option>
               <option value="30" selected>Son 30 gün</option>
               <option value="90">Son 90 gün</option>
               <option value="365">Son 1 yıl</option>
+              <option value="3650">Tüm zamanlar</option>
             </select>
             <button class="btn btn-primary btn-small" type="submit">Filtrele</button>
           </form>
@@ -81,18 +90,6 @@
           <p class="muted">Yönergede veya duyurularda karşılığı olmayan konular. Sık sorulanlar
             komisyonun duyuru yapması veya belgeye eklemesi gereken başlıklar olabilir.</p>
           <div class="table-wrap"><table id="unanswered"></table></div>
-        </div>
-      </section>
-
-      <section id="tab-faq" class="tab" role="tabpanel" hidden>
-        <div class="card">
-          <h3>SSS başlıkları</h3>
-          <p class="muted">Gizlenen başlıklar öğrenci listesinde görünmez. "Bayat" başlıklar dayandığı
-            belge değiştiği için gece görevi yenileyene kadar otomatik gizlidir.</p>
-          <p class="muted">Botun cevabı yanlışsa "Cevabı düzenle" ile kendi cevabınızı yazın. Yönetici
-            cevapları gece görevinde yeniden üretilmez; dayandığı belge değişirse "Gözden geçirin"
-            işareti çıkar, cevabı kontrol edip yeniden kaydetmeniz gerekir.</p>
-          <div id="faq-admin" class="faq-admin"></div>
         </div>
       </section>
 

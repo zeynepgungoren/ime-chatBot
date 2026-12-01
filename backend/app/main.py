@@ -41,8 +41,9 @@ def _env_int(name: str, default: int) -> int:
 NIGHTLY_JOB_HOUR = _env_int("NIGHTLY_JOB_HOUR", 3)
 NIGHTLY_JOBS_ENABLED = os.getenv("NIGHTLY_JOBS_ENABLED", "true").lower() != "false"
 
-# IP başına soru sınırı (0 = sınırsız). Groq'un ücretsiz katmanı günde ~75 soruya
-# yetecek token verdiği için tek kişinin kotayı tüketmesini engeller.
+# IP başına soru sınırı (0 = sınırsız). Groq'un ücretsiz katmanı günde 200 bin token
+# veriyor; bir cevap ~5.500 token harcadığı için bu ~36 cevap eder. Sınır, tek kişinin
+# kotayı tüketmesini zorlaştırır.
 RATE_LIMIT_PER_MINUTE = _env_int("RATE_LIMIT_PER_MINUTE", 6)
 RATE_LIMIT_PER_DAY = _env_int("RATE_LIMIT_PER_DAY", 60)
 

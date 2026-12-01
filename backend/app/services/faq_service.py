@@ -28,6 +28,7 @@ from app.services.rag_service import (
     embed_query,
     get_groq_client,
     get_groq_model,
+    tr_lower,
 )
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -74,16 +75,28 @@ Yalnızca soruyu yaz, başka hiçbir şey yazma."""
 # ----------------------------------------------------------------- yardımcılar
 
 
-def mask_personal_data(text: str) -> str:
-    """E-posta, telefon ve uzun numaraları (öğrenci/TC no) gizler."""
+def _mask_plain(text: str) -> str:
     text = _EMAIL_RE.sub("[gizlendi]", text)
     text = _PHONE_RE.sub("[gizlendi]", text)
     return _LONG_NUMBER_RE.sub("[gizlendi]", text)
 
 
+def mask_personal_data(text: str) -> str:
+    """E-posta, telefon ve uzun numaraları (öğrenci/TC no) gizler.
+
+    Bağlantılara dokunulmaz: belge adreslerindeki uzun sayılar
+    (".../uploads/1765445344295.pdf") kişisel veri değildir; gizlenirse bağlantı bozulur.
+    """
+    parts, last = [], 0
+    for url in _URL_RE.finditer(text):
+        parts += [_mask_plain(text[last : url.start()]), url.group()]
+        last = url.end()
+    parts.append(_mask_plain(text[last:]))
+    return "".join(parts)
+
+
 def normalize_question(text: str) -> str:
-    text = text.replace("İ", "i").replace("I", "ı").lower()
-    return " ".join(re.findall(r"\w+", text))
+    return " ".join(re.findall(r"\w+", tr_lower(text)))
 
 
 def is_publishable(answer: str, sources: list[str], templates: list[dict]) -> bool:
@@ -344,6 +357,57 @@ def set_manual_answer(db: Session, item: FaqItem, answer: str) -> None:
     item.edited_at = datetime.utcnow()
     item.updated_at = item.edited_at
     item.source_document_ids = current_versions_of(db, list(item.source_document_ids or [])) or None
+
+
+# Yöneticinin seçtiği soru, bu kadar benzer bir başlık varsa yeni başlık açmaz
+# (dil modeli çağırmadan; aynı sorunun farklı yazılışları ~0.95 üstü çıkar)
+SAME_FAQ_SIMILARITY = 0.95
+
+
+def faq_for_log(db: Session, log: QuestionLog) -> FaqItem:
+    """Kaydın SSS başlığını döndürür; yoksa kayıttan bir başlık oluşturur.
+
+    Yönetici henüz bir başlığa bağlanmamış bir soruyu düzenlemek veya gizlemek
+    istediğinde kullanılır. Neredeyse aynı soru zaten başlıksa ona bağlanır.
+    Yeni başlık botun o soruya verdiği cevapla ve öğrencinin soru metniyle açılır;
+    gece görevi bu kaydı yeniden işlemez.
+    """
+    if log.faq_item is not None:
+        return log.faq_item
+
+    vec = list(log.question_embedding) if log.question_embedding is not None else None
+    item = None
+    if vec is not None:
+        distance = FaqItem.question_embedding.cosine_distance(vec)
+        item = (
+            db.query(FaqItem)
+            .filter(distance <= 1 - SAME_FAQ_SIMILARITY)
+            .order_by(distance)
+            .first()
+        )
+    if item is None:
+        sources = str(log.sources).split(SOURCE_SEPARATOR) if log.sources else []
+        now = datetime.utcnow()
+        item = FaqItem(
+            question=log.question,
+            question_embedding=vec,
+            answer=log.answer,
+            reference_article=log.sources,
+            category=categorize(sources, []),
+            # Cevaplanamayan sorunun bot cevabı ("hüküm yok") yayınlanmaz;
+            # yönetici kendi cevabını yazınca görünür olur
+            is_approved=bool(log.is_answered),
+            ask_count=1,
+            created_at=now,
+            updated_at=now,
+            last_asked_at=log.created_at,
+        )
+        db.add(item)
+        db.flush()
+    log.faq_id = item.id
+    log.clustered_at = log.clustered_at or datetime.utcnow()
+    db.flush()
+    return item
 
 
 def restore_bot_answer(db: Session, item: FaqItem) -> bool:
