@@ -125,7 +125,7 @@ function faqStatusHtml(log) {
   const f = log.faq;
   if (!f) {
     return log.is_answered
-      ? `<span class="tag">SSS'de değil</span> Henüz işlenmedi (ör. Groq kotası doluydu); gece görevi ekleyecek.`
+      ? `<span class="tag">SSS'de değil</span> Gece görevi bu soruyu bir başlığa ekler.`
       : `<span class="tag">SSS'de değil</span> Cevaplanamadığı için SSS'de gösterilmez; cevap yazarsanız eklenir.`;
   }
   const others = f.ask_count > 1 ? ` · bu başlığa ${f.ask_count} soru bağlı` : "";
@@ -317,9 +317,7 @@ async function loadUnanswered() {
 
 // -------------------------------------------------------------- gece görevi
 
-const STEP_NAMES = {
-  yonerge: "Yönerge", takvim_ve_sablonlar: "Takvim ve şablonlar", sss: "SSS", uyari_epostasi: "Uyarı e-postası",
-};
+const STEP_NAMES = { yonerge: "Yönerge", takvim_ve_sablonlar: "Takvim ve şablonlar", sss: "SSS" };
 
 function describeStep(value) {
   if (value && typeof value === "object") {
@@ -328,31 +326,7 @@ function describeStep(value) {
   return String(value);
 }
 
-async function loadEmailStatus() {
-  const s = await api("/email-alerts");
-  $("email-status").textContent = s.configured
-    ? `Gece görevi bir adımda hata verirse uyarı şu adrese gönderilir: ${s.to}`
-    : "Kapalı. Hata olursa yalnızca bu ekranda görünür. Açmak için sunucudaki .env dosyasına "
-      + "SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD ve ALERT_EMAIL_TO yazıp sunucuyu yeniden başlatın.";
-  $("test-email").disabled = !s.configured;
-}
-
-$("test-email").addEventListener("click", async () => {
-  const btn = $("test-email");
-  btn.disabled = true;
-  $("email-msg").textContent = "Gönderiliyor…";
-  try {
-    const r = await api("/email-alerts/test", { method: "POST" });
-    $("email-msg").textContent = `Test e-postası gönderildi: ${r.sent_to}. Gelen kutusunu (ve gereksiz klasörünü) kontrol edin.`;
-  } catch (err) {
-    if (err.message !== "401") $("email-msg").textContent = err.message;
-  } finally {
-    btn.disabled = false;
-  }
-});
-
 async function loadNightly() {
-  loadEmailStatus().catch((err) => { if (err.message !== "401") $("email-status").textContent = err.message; });
   const runs = await api("/nightly-runs?limit=20");
   $("runs").innerHTML = runs.length ? runs.map((r) => `
     <div class="run${r.has_error ? " error" : ""}">

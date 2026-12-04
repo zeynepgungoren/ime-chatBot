@@ -14,7 +14,6 @@ const els = {
   faqClose: document.getElementById("faq-close"),
   faqSearch: document.getElementById("faq-search"),
   faqFilters: document.getElementById("faq-filters"),
-  faqSort: document.getElementById("faq-sort"),
   faqList: document.getElementById("faq-list"),
   faqStatus: document.getElementById("faq-status"),
 };
@@ -94,7 +93,7 @@ function suggestionsHtml(suggestions) {
         ${renderRichText(f.answer)}
       </div>
     </details>`).join("");
-  return `<div class="suggestions" aria-label="Benzer, daha önce sorulmuş sorular">${items}</div>`;
+  return `<div class="suggestions" aria-label="Benzer sıkça sorulan sorular">${items}</div>`;
 }
 
 function errorText(status) {
@@ -174,58 +173,30 @@ document.querySelectorAll(".examples .chip").forEach((chip) =>
 
 // --------------------------------------------------------------------- SSS
 
-// Konu grupları (sunucudaki faq_service.TOPICS ile aynı sırada); listede olmayan
-// bir konu gelirse sona eklenir
-const CATEGORIES = [
-  "Tümü", "Başvuru ve Kontenjan", "Takvim ve Tarihler", "İşletme", "Devamsızlık", "Raporlar ve Belgeler", "Diğer",
-];
+const CATEGORIES = ["Tümü", "Takvim", "Yönerge", "Belgeler", "Genel"];
 let faqItems = [];
 let faqCategory = "Tümü";
-let faqSort = "count"; // "count": en çok sorulan, "recent": en son sorulan
 let lastFocus = null;
 
 function normalize(text) {
   return text.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[̀-ͯ]/g, "");
 }
 
-// Sunucu tarihleri UTC olarak, saat dilimi bilgisi olmadan gönderir
-const askedAt = (f) => (f.last_asked_at ? Date.parse(`${f.last_asked_at}Z`) : 0);
-
-const SORTS = {
-  count: (a, b) => b.ask_count - a.ask_count || askedAt(b) - askedAt(a),
-  recent: (a, b) => askedAt(b) - askedAt(a),
-};
-
-function askedLabel(f) {
-  if (!f.last_asked_at) return "";
-  const date = new Date(askedAt(f));
-  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86400000);
-  if (days <= 0) return "bugün soruldu";
-  if (days === 1) return "dün soruldu";
-  return `${date.toLocaleDateString("tr-TR", { day: "numeric", month: "long" })} soruldu`;
-}
-
-function renderSort() {
-  els.faqSort.querySelectorAll("[data-sort]").forEach((b) =>
-    b.setAttribute("aria-pressed", String(b.dataset.sort === faqSort)));
-}
-
 function renderFaq() {
   const query = normalize(els.faqSearch.value.trim());
   const visible = faqItems.filter((f) =>
     (faqCategory === "Tümü" || f.category === faqCategory) &&
-    (!query || normalize(`${f.question} ${f.answer}`).includes(query)))
-    .sort(SORTS[faqSort]);
+    (!query || normalize(`${f.question} ${f.answer}`).includes(query)));
 
   els.faqStatus.textContent = faqItems.length
     ? `${visible.length} soru gösteriliyor`
-    : "Henüz sorulmuş soru yok. Cevaplanan sorular sorulduktan hemen sonra burada görünür.";
+    : "Henüz sıkça sorulan soru yok. Liste, sorulan sorulardan her gece güncellenir.";
 
   els.faqList.innerHTML = visible.map((f) => `
     <details class="faq-item">
       <summary>
         <span class="faq-q">${escapeHtml(f.question)}</span>
-        <span class="faq-meta">${faqSort === "recent" ? askedLabel(f) : `${f.ask_count} kez soruldu`}</span>
+        <span class="faq-meta">${f.ask_count} kez soruldu</span>
       </summary>
       <div class="faq-a">
         <span class="badge">${escapeHtml(f.category)}</span>
@@ -237,10 +208,9 @@ function renderFaq() {
 
 function renderFilters() {
   const present = new Set(faqItems.map((f) => f.category));
-  const extra = [...present].filter((c) => !CATEGORIES.includes(c));
-  els.faqFilters.innerHTML = [...CATEGORIES, ...extra]
+  els.faqFilters.innerHTML = CATEGORIES
     .filter((c) => c === "Tümü" || present.has(c))
-    .map((c) => `<button type="button" class="chip" aria-pressed="${c === faqCategory}" data-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`)
+    .map((c) => `<button type="button" class="chip" aria-pressed="${c === faqCategory}" data-cat="${c}">${c}</button>`)
     .join("");
 }
 
@@ -271,13 +241,6 @@ els.faqClose.addEventListener("click", closeFaq);
 els.faqPanel.addEventListener("click", (e) => { if (e.target === els.faqPanel) closeFaq(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !els.faqPanel.hidden) closeFaq(); });
 els.faqSearch.addEventListener("input", renderFaq);
-els.faqSort.addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-sort]");
-  if (!btn) return;
-  faqSort = btn.dataset.sort;
-  renderSort();
-  renderFaq();
-});
 els.faqFilters.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-cat]");
   if (!btn) return;

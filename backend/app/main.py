@@ -17,7 +17,7 @@ from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import Template
 from app.scripts.nightly import NightlyAlreadyRunning, run_nightly
-from app.services.faq_service import list_faq, record_question, suggest_faq
+from app.services.faq_service import list_faq, log_question, suggest_faq
 from app.services.rag_service import condense_question, embed_query, generate_chat_response
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -172,7 +172,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/", include_in_schema=False)
 def index():
-    """Öğrenci arayüzü (sohbet + Sorulan Sorular)."""
+    """Öğrenci arayüzü (sohbet + Sıkça Sorulan Sorular)."""
     return FileResponse(STATIC_DIR / "index.html")
 
 
@@ -226,9 +226,9 @@ def chat_endpoint(payload: ChatRequest, db: DbSession, background_tasks: Backgro
             logger.exception("Groq isteği başarısız")
         return llm_unavailable_response(db, question, query_vec, rate_limited)
 
-    # Soru kaydı ve SSS'ye ekleme cevap gönderildikten sonra arka planda yapılır;
-    # kullanıcı beklemez. Cevaplanan soru birkaç saniye içinde SSS'de görünür.
-    background_tasks.add_task(record_question, question, result, query_vec)
+    # Soru kaydı cevap gönderildikten sonra arka planda yapılır; kullanıcı beklemez.
+    # SSS listesi bu kayıtlardan gece görevinde derlenir.
+    background_tasks.add_task(log_question, question, result, query_vec)
     return result
 
 
@@ -247,7 +247,7 @@ def llm_unavailable_response(
     suggestions = suggest_faq(db, query_vec)
     if suggestions:
         detail = (
-            "Asistan şu anda yanıt veremiyor. Sorunuza benzeyen, daha önce sorulmuş sorular "
+            "Asistan şu anda yanıt veremiyor. Sorunuza benzeyen sıkça sorulan sorular "
             "aşağıda; sorunuzla aynıysa cevabına bakabilirsiniz."
         )
     elif rate_limited:
@@ -279,7 +279,6 @@ def list_templates(db: DbSession):
 
 @app.get("/faq")
 def faq_endpoint(db: DbSession):
-    """Sorulan Sorular: herkese açık, anonim; en çok sorulan en üstte
-    (arayüz "En son sorulan" sıralamasına da geçebilir).
-    Cevaplanan sorular sorulduktan hemen sonra eklenir."""
+    """Sıkça Sorulan Sorular: herkese açık, anonim; en çok sorulan en üstte.
+    Her gece güncellenir (yeni sorular gün içinde değil, ertesi gün görünür)."""
     return list_faq(db)
