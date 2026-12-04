@@ -6,6 +6,7 @@ from sqlalchemy import (
     ARRAY,
     Boolean,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     Integer,
@@ -25,6 +26,7 @@ class Document(Base):
     source_url = Column(Text, nullable=True)
     file_hash = Column(String(64), nullable=False, index=True)
     academic_year = Column(String(20), nullable=True)  # '2025-2026'
+    published_at = Column(Date, nullable=True)  # Duyurular: yayın tarihi (güncellik notu için)
     raw_pdf = Column(LargeBinary, nullable=True)  # Orijinal PDF verisi
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -58,7 +60,7 @@ class FaqItem(Base):
     __tablename__ = "faq_items"
 
     id = Column(Integer, primary_key=True, index=True)
-    category = Column(String(100), nullable=False)  # 'Takvim', 'Yönerge', 'Belgeler', 'Genel'
+    category = Column(String(100), nullable=False)  # 'Takvim', 'Yönerge', 'Duyuru', 'Komisyon', 'Belgeler', 'Genel'
     question = Column(Text, nullable=False)  # Dil modelinin yazdığı temiz, genel soru
     answer = Column(Text, nullable=False)  # Temiz sorudan, güncel belgelerle üretilen cevap
     reference_article = Column(Text, nullable=True)  # Kaynaklar, "; " ile ayrılmış
@@ -95,6 +97,30 @@ class QuestionLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
 
     faq_item = relationship("FaqItem", back_populates="logs")
+
+
+class ForwardedQuestion(Base):
+    """Botun cevaplayamadığı ("hüküm bulunmamaktadır") ve öğrencinin İME Komisyonu'na
+    iletilmesini istediği soru. Yönetici cevaplayınca cevap SSS'ye eklenir ve
+    öğrenciye e-postayla bildirilir.
+
+    E-posta adresi yalnızca cevabı bildirmek için tutulur: bildirim gönderilince
+    veya soru kapatılınca silinir.
+    """
+
+    __tablename__ = "forwarded_questions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    question = Column(Text, nullable=False)  # Kişisel veriler gizlenmiş hâli
+    email = Column(String(254), nullable=True)
+    status = Column(String(20), nullable=False, default="bekliyor", index=True)  # 'bekliyor', 'cevaplandi', 'kapatildi'
+    faq_id = Column(Integer, ForeignKey("faq_items.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    answered_at = Column(DateTime, nullable=True)
+    email_sent_at = Column(DateTime, nullable=True)
+    email_error = Column(Text, nullable=True)  # Son gönderim denemesinin hatası
+
+    faq_item = relationship("FaqItem")
 
 
 class Template(Base):

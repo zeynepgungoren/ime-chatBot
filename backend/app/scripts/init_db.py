@@ -34,6 +34,9 @@ def create_tables():
                 "ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP"
             )
         )
+        conn.execute(
+            text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS published_at DATE")
+        )
     print("Veritabanı tabloları başarıyla oluşturuldu.")
 
 

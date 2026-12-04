@@ -1,6 +1,7 @@
 import hashlib
 import re
 import sys
+from datetime import date
 from urllib.parse import urljoin
 
 import httpx
@@ -57,16 +58,24 @@ def save_document_version(
     file_hash: str,
     academic_year: str,
     chunks: list[dict],
+    published_at: date | None = None,
+    replace_same_title_only: bool = False,
 ) -> Document:
     """Belgenin yeni sürümünü parçaları ve vektörleriyle ekler, eski sürümü pasife çeker.
-    Commit çağırana bırakılır (hata olursa hiçbir şey değişmesin diye)."""
+    Commit çağırana bırakılır (hata olursa hiçbir şey değişmesin diye).
+
+    Yönerge ve takvimden aynı anda tek bir aktif sürüm olur. Duyurular ise bir arada
+    durur (replace_same_title_only): yalnızca aynı başlıklı duyurunun eski sürümü kapanır."""
     # API içinde zaten yüklüyse aynı model kullanılır
     embeddings = get_embedding_model().encode(
         [c["content"] for c in chunks], normalize_embeddings=True
     )
-    db.query(Document).filter(
+    old_versions = db.query(Document).filter(
         Document.doc_type == doc_type, Document.is_active.is_(True)
-    ).update({"is_active": False})
+    )
+    if replace_same_title_only:
+        old_versions = old_versions.filter(Document.title == title)
+    old_versions.update({"is_active": False})
 
     doc = Document(
         doc_type=doc_type,
@@ -74,6 +83,7 @@ def save_document_version(
         source_url=source_url,
         file_hash=file_hash,
         academic_year=academic_year,
+        published_at=published_at,
         raw_pdf=pdf_bytes,
         is_active=True,
     )

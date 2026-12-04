@@ -14,12 +14,29 @@ const els = {
   faqClose: document.getElementById("faq-close"),
   faqSearch: document.getElementById("faq-search"),
   faqFilters: document.getElementById("faq-filters"),
-  faqSort: document.getElementById("faq-sort"),
   faqList: document.getElementById("faq-list"),
   faqStatus: document.getElementById("faq-status"),
 };
 
 const history = []; // [{question, answer}]
+let busy = false; // Cevap beklenirken yeni soru gönderilmez
+
+// Tarayıcıyı tanıtan kimlik: bütün sekmelerde ortak (localStorage). Sunucu, bir
+// sorusu cevaplanırken aynı kimlikten gelen yeni soruyu reddeder (ör. ikinci sekme).
+function clientId() {
+  const KEY = "ime-client-id";
+  try {
+    let id = localStorage.getItem(KEY);
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem(KEY, id);
+    }
+    return id;
+  } catch {
+    return ""; // Depolama kapalıysa sunucu IP'ye göre karar verir
+  }
+}
+const CLIENT_ID = clientId();
 
 // ------------------------------------------------------------ metin işleme
 
@@ -33,7 +50,8 @@ function escapeHtml(text) {
 }
 
 /** Dil modelinin ve öğrencilerin metnini güvenle HTML'e çevirir:
- *  önce her şey kaçırılır, sonra yalnızca **kalın**, bağlantı ve "- " listeleri işlenir. */
+ *  önce her şey kaçırılır, sonra yalnızca **kalın**, bağlantı, madde işaretli
+ *  ("- ", "• ", "● ") ve numaralı ("1. ", "2) ") listeler işlenir. */
 function renderRichText(text) {
   const inline = (line) =>
     escapeHtml(line)
@@ -42,19 +60,29 @@ function renderRichText(text) {
         (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
 
   const html = [];
-  let list = null;
+  let list = null; // {tag: "ul" | "ol", start, items}
+  const closeList = () => {
+    if (!list) return;
+    const start = list.tag === "ol" && list.start !== 1 ? ` start="${list.start}"` : "";
+    html.push(`<${list.tag}${start}>${list.items.join("")}</${list.tag}>`);
+    list = null;
+  };
   for (const raw of text.trim().split(/\n/)) {
     const line = raw.trim();
-    const bullet = line.match(/^[-•*]\s+(.*)$/);
-    if (bullet) {
-      list = list || [];
-      list.push(`<li>${inline(bullet[1])}</li>`);
+    const bullet = line.match(/^[-•●*]\s+(.*)$/);
+    const numbered = line.match(/^(\d{1,2})[.)]\s+(.*)$/);
+    if (bullet || numbered) {
+      const tag = bullet ? "ul" : "ol";
+      if (list && list.tag !== tag) closeList();
+      list = list || { tag, start: numbered ? Number(numbered[1]) : 1, items: [] };
+      list.items.push(`<li>${inline(bullet ? bullet[1] : numbered[2])}</li>`);
       continue;
     }
-    if (list) { html.push(`<ul>${list.join("")}</ul>`); list = null; }
-    if (line) html.push(`<p>${inline(line)}</p>`);
+    if (!line) continue; // maddeler arasındaki boş satır listeyi bölmesin
+    closeList();
+    html.push(`<p>${inline(line)}</p>`);
   }
-  if (list) html.push(`<ul>${list.join("")}</ul>`);
+  closeList();
   return html.join("");
 }
 
@@ -94,10 +122,11 @@ function suggestionsHtml(suggestions) {
         ${renderRichText(f.answer)}
       </div>
     </details>`).join("");
-  return `<div class="suggestions" aria-label="Benzer, daha önce sorulmuş sorular">${items}</div>`;
+  return `<div class="suggestions" aria-label="Benzer sıkça sorulan sorular">${items}</div>`;
 }
 
 function errorText(status) {
+  if (status === 409) return "Önceki sorunuz hâlâ cevaplanıyor. Cevap geldikten sonra yeni soru sorabilirsiniz.";
   if (status === 429) return "Çok sık soru gönderildi. Lütfen biraz bekleyip tekrar deneyin.";
   if (status === 503) return "Asistan şu anda yoğun. Lütfen birkaç dakika sonra tekrar deneyin.";
   if (status === 422 || status === 400) return "Soru gönderilemedi. Lütfen sorunuzu kontrol edin (en fazla 500 karakter).";
@@ -105,14 +134,15 @@ function errorText(status) {
 }
 
 async function ask(question) {
+  if (busy) return;
+  setBusy(true);
   addMessage("user", `<p>${escapeHtml(question)}</p>`);
   const pending = addMessage("bot", '<span class="typing" aria-label="Yanıt hazırlanıyor"><span></span><span></span><span></span></span>');
-  setBusy(true);
 
   try {
     const res = await fetch("/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(CLIENT_ID && { "X-Client-Id": CLIENT_ID }) },
       body: JSON.stringify({ question, history: history.slice(-MAX_HISTORY_TURNS) }),
     });
     if (!res.ok) {
@@ -127,7 +157,9 @@ async function ask(question) {
       return;
     }
     const data = await res.json();
-    pending.querySelector(".bubble").innerHTML = renderRichText(data.answer) + templatesHtml(data.templates);
+    const bubble = pending.querySelector(".bubble");
+    bubble.innerHTML = renderRichText(data.answer) + templatesHtml(data.templates);
+    if (data.forward) bubble.appendChild(forwardBox(data.forward));
     history.push({ question, answer: data.answer });
   } catch {
     pending.classList.add("error");
@@ -138,10 +170,12 @@ async function ask(question) {
   }
 }
 
-function setBusy(busy) {
-  els.send.disabled = busy;
-  els.input.disabled = busy;
-  if (!busy) els.input.focus();
+function setBusy(value) {
+  busy = value;
+  els.send.disabled = value;
+  els.input.disabled = value;
+  document.querySelectorAll(".examples .chip").forEach((chip) => { chip.disabled = value; });
+  if (!value) els.input.focus();
 }
 
 function autoResize() {
@@ -153,7 +187,7 @@ function autoResize() {
 els.form.addEventListener("submit", (e) => {
   e.preventDefault();
   const question = els.input.value.trim();
-  if (!question || els.send.disabled) return;
+  if (!question || busy) return;
   els.input.value = "";
   autoResize();
   ask(question);
@@ -170,78 +204,175 @@ els.input.addEventListener("keydown", (e) => {
 
 // Cevap beklenirken örnek sorular ikinci bir istek göndermesin
 document.querySelectorAll(".examples .chip").forEach((chip) =>
-  chip.addEventListener("click", () => { if (!els.send.disabled) ask(chip.textContent.trim()); }));
+  chip.addEventListener("click", () => ask(chip.textContent.trim())));
+
+// ------------------------------------------------------- Danışmana iletme
+
+/** POST yardımcısı: {ok, body}; ağ hatasında ok=false ve bağlantı mesajı. */
+async function postJson(url, data) {
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    let body = {};
+    try { body = await res.json(); } catch { /* yoksay */ }
+    return { ok: res.ok, body };
+  } catch {
+    return { ok: false, body: { detail: "Sunucuya ulaşılamadı. İnternet bağlantınızı kontrol edin." } };
+  }
+}
+
+/** Botun cevaplayamadığı soruda gösterilir: "danışmana iletilsin mi?"; evet denirse
+ *  soru hemen (e-postasız) iletilir, ardından isteğe bağlı e-posta formu gösterilir.
+ *  forward = {question, token} (sunucunun imzaladığı soru). */
+function forwardBox(forward) {
+  const box = document.createElement("div");
+  box.className = "forward";
+  box.innerHTML = `
+    <p class="forward-ask">Bu soruyu İME danışmanına iletmemizi ister misiniz?</p>
+    <div class="forward-actions">
+      <button type="button" class="btn btn-primary btn-small" data-act="yes">Evet, ilet</button>
+      <button type="button" class="btn btn-outline btn-small" data-act="no">Hayır</button>
+    </div>
+    <p class="forward-error" role="alert"></p>`;
+
+  box.querySelector('[data-act="no"]').addEventListener("click", () => {
+    box.innerHTML = '<p class="forward-done muted">Soru iletilmedi.</p>';
+  });
+  const yes = box.querySelector('[data-act="yes"]');
+  yes.addEventListener("click", async () => {
+    yes.disabled = true;
+    const { ok, body } = await postJson("/chat/forward", { question: forward.question, token: forward.token });
+    if (!ok) {
+      box.querySelector(".forward-error").textContent =
+        typeof body.detail === "string" ? body.detail : "Soru iletilemedi. Lütfen tekrar deneyin.";
+      yes.disabled = false;
+      return;
+    }
+    showEmailOffer(box, body);
+  });
+  return box;
+}
+
+/** Soru iletildikten sonra: isteğe bağlı "cevabı e-postayla da gönderelim" formu. */
+function showEmailOffer(box, sent) {
+  const inputId = `fw-${sent.id}`;
+  box.innerHTML = `
+    <p class="forward-done">✓ ${escapeHtml(sent.detail || "Sorunuz iletildi.")}</p>
+    <form class="forward-form" novalidate>
+      <label for="${inputId}">Cevap geldiğinde e-postayla haber almak ister misiniz? <span class="muted">(isteğe bağlı)</span></label>
+      <input id="${inputId}" type="email" maxlength="254" autocomplete="email" placeholder="ornek@ogr.balikesir.edu.tr">
+      <p class="forward-note">E-posta adresiniz yalnızca bu sorunun cevabını size iletmek için
+        kullanılır ve cevap gönderildikten sonra silinir.</p>
+      <div class="forward-actions">
+        <button type="submit" class="btn btn-primary btn-small">E-postamı kaydet</button>
+        <button type="button" class="btn btn-outline btn-small" data-act="skip">Gerek yok</button>
+      </div>
+      <p class="forward-error" role="alert"></p>
+    </form>`;
+  const form = box.querySelector("form");
+  const input = form.querySelector("input");
+  const error = form.querySelector(".forward-error");
+  const done = box.querySelector(".forward-done").outerHTML;
+
+  form.querySelector('[data-act="skip"]').addEventListener("click", () => { box.innerHTML = done; });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = input.value.trim();
+    if (!email || !input.checkValidity()) {
+      error.textContent = "Lütfen geçerli bir e-posta adresi girin.";
+      input.focus();
+      return;
+    }
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    error.textContent = "";
+    const { ok, body } = await postJson(`/chat/forward/${sent.id}/email`, { token: sent.email_token, email });
+    if (!ok) {
+      error.textContent = typeof body.detail === "string" ? body.detail : "E-posta kaydedilemedi. Lütfen tekrar deneyin.";
+      submit.disabled = false;
+      return;
+    }
+    box.innerHTML = `${done}<p class="forward-done">✓ ${escapeHtml(body.detail)}</p>`;
+  });
+}
 
 // --------------------------------------------------------------------- SSS
 
-// Konu grupları (sunucudaki faq_service.TOPICS ile aynı sırada); listede olmayan
-// bir konu gelirse sona eklenir
+// Konular, öğrencinin İME sürecindeki sırasıyla (sunucudaki faq_service.CATEGORIES ile
+// aynı); listede olmayan bir kategori gelirse sona eklenir.
+const ALL = "Tümü";
 const CATEGORIES = [
-  "Tümü", "Başvuru ve Kontenjan", "Takvim ve Tarihler", "İşletme", "Devamsızlık", "Raporlar ve Belgeler", "Diğer",
+  "Genel Bilgiler", "Başvuru ve Kontenjan", "Takvim ve Tarihler", "İşletme",
+  "Devam ve İzin", "Sigorta ve Ücret", "Rapor, Sunum ve Değerlendirme", "Belgeler ve Formlar",
 ];
 let faqItems = [];
-let faqCategory = "Tümü";
-let faqSort = "count"; // "count": en çok sorulan, "recent": en son sorulan
+let faqCategory = ALL;
 let lastFocus = null;
 
 function normalize(text) {
   return text.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[̀-ͯ]/g, "");
 }
 
-// Sunucu tarihleri UTC olarak, saat dilimi bilgisi olmadan gönderir
-const askedAt = (f) => (f.last_asked_at ? Date.parse(`${f.last_asked_at}Z`) : 0);
-
-const SORTS = {
-  count: (a, b) => b.ask_count - a.ask_count || askedAt(b) - askedAt(a),
-  recent: (a, b) => askedAt(b) - askedAt(a),
-};
-
-function askedLabel(f) {
-  if (!f.last_asked_at) return "";
-  const date = new Date(askedAt(f));
-  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86400000);
-  if (days <= 0) return "bugün soruldu";
-  if (days === 1) return "dün soruldu";
-  return `${date.toLocaleDateString("tr-TR", { day: "numeric", month: "long" })} soruldu`;
+function categoryOrder() {
+  const extra = [...new Set(faqItems.map((f) => f.category))].filter((c) => !CATEGORIES.includes(c));
+  return [...CATEGORIES, ...extra];
 }
 
-function renderSort() {
-  els.faqSort.querySelectorAll("[data-sort]").forEach((b) =>
-    b.setAttribute("aria-pressed", String(b.dataset.sort === faqSort)));
+function faqItemHtml(f) {
+  return `
+    <details class="faq-item">
+      <summary>
+        <span class="faq-q">${escapeHtml(f.question)}</span>
+        <span class="faq-meta">${f.ask_count} kez soruldu</span>
+      </summary>
+      <div class="faq-a">
+        ${f.is_manual ? '<span class="badge">Yetkili cevabı</span>' : ""}
+        ${renderRichText(f.answer)}
+      </div>
+    </details>`;
 }
 
 function renderFaq() {
   const query = normalize(els.faqSearch.value.trim());
   const visible = faqItems.filter((f) =>
-    (faqCategory === "Tümü" || f.category === faqCategory) &&
-    (!query || normalize(`${f.question} ${f.answer}`).includes(query)))
-    .sort(SORTS[faqSort]);
+    (faqCategory === ALL || f.category === faqCategory) &&
+    (!query || normalize(`${f.question} ${f.answer}`).includes(query)));
 
-  els.faqStatus.textContent = faqItems.length
-    ? `${visible.length} soru gösteriliyor`
-    : "Henüz sorulmuş soru yok. Cevaplanan sorular sorulduktan hemen sonra burada görünür.";
+  if (!faqItems.length) {
+    els.faqStatus.textContent = "Henüz sıkça sorulan soru yok. Liste, sorulan sorulardan her gece güncellenir.";
+  } else if (!visible.length) {
+    els.faqStatus.textContent = "Aramanızla eşleşen soru bulunamadı. Sorunuzu asistana sorabilirsiniz.";
+  } else {
+    els.faqStatus.textContent = `${visible.length} soru`;
+  }
 
-  els.faqList.innerHTML = visible.map((f) => `
-    <details class="faq-item">
-      <summary>
-        <span class="faq-q">${escapeHtml(f.question)}</span>
-        <span class="faq-meta">${faqSort === "recent" ? askedLabel(f) : `${f.ask_count} kez soruldu`}</span>
-      </summary>
-      <div class="faq-a">
-        <span class="badge">${escapeHtml(f.category)}</span>
-        ${f.is_manual ? '<span class="badge">Yetkili cevabı</span>' : ""}
-        ${renderRichText(f.answer)}
-      </div>
-    </details>`).join("");
+  // "Tümü"nde sorular konu başlıkları altında; tek konu seçiliyken düz liste
+  if (faqCategory !== ALL) {
+    els.faqList.innerHTML = visible.map(faqItemHtml).join("");
+    return;
+  }
+  els.faqList.innerHTML = categoryOrder()
+    .map((c) => [c, visible.filter((f) => f.category === c)])
+    .filter(([, items]) => items.length)
+    .map(([c, items]) => `
+      <section class="faq-group">
+        <h3 class="faq-group-title">${escapeHtml(c)}</h3>
+        ${items.map(faqItemHtml).join("")}
+      </section>`)
+    .join("");
 }
 
 function renderFilters() {
-  const present = new Set(faqItems.map((f) => f.category));
-  const extra = [...present].filter((c) => !CATEGORIES.includes(c));
-  els.faqFilters.innerHTML = [...CATEGORIES, ...extra]
-    .filter((c) => c === "Tümü" || present.has(c))
-    .map((c) => `<button type="button" class="chip" aria-pressed="${c === faqCategory}" data-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`)
-    .join("");
+  const counts = new Map();
+  faqItems.forEach((f) => counts.set(f.category, (counts.get(f.category) || 0) + 1));
+  const chip = (c, n) => `<button type="button" class="chip" aria-pressed="${c === faqCategory}" data-cat="${escapeHtml(c)}">${escapeHtml(c)} <span class="chip-count">${n}</span></button>`;
+  els.faqFilters.innerHTML = [
+    chip(ALL, faqItems.length),
+    ...categoryOrder().filter((c) => counts.has(c)).map((c) => chip(c, counts.get(c))),
+  ].join("");
 }
 
 async function openFaq() {
@@ -254,6 +385,7 @@ async function openFaq() {
     const res = await fetch("/faq");
     if (!res.ok) throw new Error(String(res.status));
     faqItems = await res.json();
+    if (faqCategory !== ALL && !faqItems.some((f) => f.category === faqCategory)) faqCategory = ALL;
     renderFilters();
     renderFaq();
   } catch {
@@ -271,13 +403,6 @@ els.faqClose.addEventListener("click", closeFaq);
 els.faqPanel.addEventListener("click", (e) => { if (e.target === els.faqPanel) closeFaq(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !els.faqPanel.hidden) closeFaq(); });
 els.faqSearch.addEventListener("input", renderFaq);
-els.faqSort.addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-sort]");
-  if (!btn) return;
-  faqSort = btn.dataset.sort;
-  renderSort();
-  renderFaq();
-});
 els.faqFilters.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-cat]");
   if (!btn) return;

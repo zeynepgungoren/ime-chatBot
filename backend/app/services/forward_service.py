@@ -1,0 +1,184 @@
+"""Botun cevaplayamadığı soruların İME Komisyonu'na iletilmesi.
+
+Akış:
+1. /chat cevabı "hüküm bulunmamaktadır" ise sunucu, sorunun kendisine bağlı imzalı
+   bir anahtar (forward token) döndürür; arayüz öğrenciye "danışmana iletilsin mi?"
+   diye sorar.
+2. Evet denirse /chat/forward soruyu anahtarla doğrular ve e-posta istemeden
+   forwarded_questions'a "bekliyor" olarak kaydeder. Anahtar, yalnızca botun gerçekten
+   cevaplayamadığı soruların iletilebilmesini sağlar (API ile rastgele metin
+   gönderilemez). Öğrenci isterse /chat/forward/{id}/email ile sonradan e-posta
+   bırakır (kayda bağlı ikinci anahtarla).
+3. Yönetici panelde cevaplar: cevap sorunun konusuna göre kategorisiyle SSS'ye eklenir
+   (yönetici cevabı olarak; gece görevi ezmez) ve öğrenciye e-postayla bildirilir.
+4. Aynı soru yeniden sorulduğunda komisyonun cevabı bağlama eklenir
+   (rag_service.find_commission_answers); bot "hüküm yok" demez.
+"""
+
+import hashlib
+import hmac
+import logging
+import os
+import re
+from datetime import datetime
+
+from app.core.mailer import EmailNotConfigured, send_email
+from app.models.document import FaqItem, ForwardedQuestion
+from app.services.faq_service import canonicalize_question, categorize, mask_personal_data
+from app.services.rag_service import COMMISSION_SOURCE, embed_query
+from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
+
+STATUS_PENDING = "bekliyor"
+STATUS_ANSWERED = "cevaplandi"
+STATUS_CLOSED = "kapatildi"
+
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
+
+
+def is_valid_email(email: str) -> bool:
+    return len(email) <= 254 and _EMAIL_RE.match(email) is not None
+
+
+def _token_key() -> bytes | None:
+    admin_token = os.getenv("ADMIN_TOKEN", "")
+    if not admin_token:
+        return None  # Yönetici ekranı kapalıysa soruyu cevaplayacak kimse yok
+    return hashlib.sha256(f"ime-forward:{admin_token}".encode()).digest()
+
+
+def forward_token(question: str) -> str | None:
+    """Sorunun iletilebilmesi için imzalı anahtar; yönetici ekranı kapalıysa None."""
+    key = _token_key()
+    if key is None:
+        return None
+    return hmac.new(key, question.encode(), hashlib.sha256).hexdigest()
+
+
+def verify_forward_token(question: str, token: str) -> bool:
+    expected = forward_token(question)
+    return expected is not None and hmac.compare_digest(expected, token)
+
+
+def email_token(forward_id: int) -> str | None:
+    """İletilen kayda sonradan e-posta eklenebilmesi için kayda bağlı anahtar."""
+    return forward_token(f"forward-email:{forward_id}")
+
+
+def verify_email_token(forward_id: int, token: str) -> bool:
+    return verify_forward_token(f"forward-email:{forward_id}", token)
+
+
+def create_forward(db: Session, question: str, email: str | None = None) -> ForwardedQuestion:
+    """Soruyu "bekliyor" olarak kaydeder; e-posta isteğe bağlıdır. Aynı soru aynı
+    e-postayla (veya ikisi de e-postasız) zaten bekliyorsa yeni kayıt açılmaz."""
+    masked = mask_personal_data(question)
+    email_filter = (
+        ForwardedQuestion.email.is_(None) if email is None else ForwardedQuestion.email == email
+    )
+    existing = (
+        db.query(ForwardedQuestion)
+        .filter(
+            ForwardedQuestion.status == STATUS_PENDING,
+            ForwardedQuestion.question == masked,
+            email_filter,
+        )
+        .first()
+    )
+    if existing is not None:
+        return existing
+    item = ForwardedQuestion(question=masked, email=email, status=STATUS_PENDING)
+    db.add(item)
+    db.flush()
+    return item
+
+
+def attach_email(db: Session, item: ForwardedQuestion, email: str) -> ForwardedQuestion:
+    """E-postasız iletilmiş soruya öğrencinin e-postasını ekler. Kayıtta başka bir
+    öğrencinin adresi varsa (aynı soru e-postasız birleşmişti) ayrı kayıt açılır."""
+    if item.email in (None, email):
+        item.email = email
+        return item
+    return create_forward(db, str(item.question), email)
+
+
+def answer_email_body(question: str, answer: str) -> str:
+    return (
+        "Merhaba,\n\n"
+        "İME Asistanı üzerinden İME danışmanına ilettiğiniz soru cevaplandı.\n\n"
+        f"Sorunuz:\n{question}\n\n"
+        f"Cevap:\n{answer}\n\n"
+        "Bu cevap İME Asistanı'nın Sıkça Sorulan Sorular listesinde de yayımlanmıştır.\n\n"
+        "Bu e-posta otomatik olarak gönderilmiştir; lütfen yanıtlamayınız."
+    )
+
+
+def notify_student(item: ForwardedQuestion, answer: str) -> None:
+    """Cevabı öğrenciye e-postayla gönderir. Başarılıysa e-posta adresi silinir
+    (yalnızca bildirim için tutuluyordu); başarısızsa hata kaydedilir, adres
+    yeniden denemek için saklanır."""
+    if not item.email:
+        return
+    try:
+        send_email(str(item.email), "İME Asistanı: sorunuz cevaplandı",
+                   answer_email_body(str(item.question), answer))
+    except EmailNotConfigured:
+        item.email_error = "E-posta ayarları (SMTP) tanımlı değil."
+        return
+    except Exception as exc:
+        logger.exception("Cevap e-postası gönderilemedi (soru %s)", item.id)
+        item.email_error = f"{exc.__class__.__name__}: {exc}"[:500]
+        return
+    item.email_sent_at = datetime.utcnow()
+    item.email_error = None
+    item.email = None
+
+
+def _clean_question(question: str, answer: str) -> str:
+    """Öğrencinin yazdığı soruyu SSS'de gösterilecek düzgün hâle getirir; dil modeli
+    yanıt vermezse soru olduğu gibi kalır (cevap yine yayımlanır)."""
+    try:
+        return canonicalize_question(question, answer)
+    except Exception:
+        logger.exception("Soru metni düzeltilemedi; olduğu gibi yayımlanıyor")
+        return question
+
+
+def answer_forward(db: Session, item: ForwardedQuestion, question: str, answer: str) -> FaqItem:
+    """Yöneticinin cevabını kaydeder: SSS'ye "İME Komisyonu cevabı" kaynağıyla ekler,
+    soruyu cevaplandı yapar ve öğrenciye bildirir.
+
+    question: SSS'de gösterilecek soru metni (yönetici düzeltebilir).
+    """
+    if question == str(item.question):
+        # Yönetici öğrencinin yazdığını olduğu gibi bıraktıysa SSS'ye düzgün hâli girer
+        question = _clean_question(question, answer)
+    now = datetime.utcnow()
+    faq = FaqItem(
+        category=categorize(question),
+        question=question,
+        answer=answer,
+        reference_article=COMMISSION_SOURCE,
+        question_embedding=embed_query(question),
+        ask_count=1,
+        is_approved=True,
+        is_manual=True,  # gece görevi yeniden üretmez, silmez
+        edited_at=now,
+        created_at=now,
+        updated_at=now,
+        last_asked_at=item.created_at,
+    )
+    db.add(faq)
+    db.flush()
+    item.faq_id = faq.id
+    item.status = STATUS_ANSWERED
+    item.answered_at = now
+    notify_student(item, answer)
+    return faq
+
+
+def close_forward(item: ForwardedQuestion) -> None:
+    """Soruyu cevaplamadan kapatır (ör. anlamsız veya tekrar eden soru)."""
+    item.status = STATUS_CLOSED
+    item.email = None

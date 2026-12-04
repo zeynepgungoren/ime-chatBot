@@ -17,7 +17,7 @@ def client(monkeypatch):
     logged = []
     monkeypatch.setattr(main, "embed_query", lambda q: [0.0] * 1024)
     monkeypatch.setattr(main, "generate_chat_response", lambda db, q, query_vec=None, **kw: dict(ANSWER))
-    monkeypatch.setattr(main, "record_question", lambda *args, **kw: logged.append(args))
+    monkeypatch.setattr(main, "log_question", lambda *args, **kw: logged.append(args))
     # Gerçek fonksiyon geçmiş yoksa dil modelini çağırmaz; geçmiş varsa testler taklit eder
     monkeypatch.setattr(main, "condense_question",
                         lambda q, h: q if not h else "Makine Mühendisliği için İME kontenjanı kaç?")
@@ -194,3 +194,43 @@ def test_database_outage_returns_friendly_503(client, monkeypatch):
     r = client.post("/chat", json={"question": "soru"})
     assert r.status_code == 503
     assert r.json() == {"detail": "Sistem şu anda kullanılamıyor. Lütfen birkaç dakika sonra tekrar deneyin."}
+
+
+def test_chat_rejects_second_question_while_first_is_answered(client, monkeypatch):
+    """Aynı kullanıcının sorusu cevaplanırken gelen yeni soru 409 alır; başka
+    kullanıcı etkilenmez; cevap bitince (hata olsa bile) yeniden sorulabilir."""
+    inner = {}
+
+    def answer(db, q, query_vec=None, **kw):
+        same = client.post("/chat", json={"question": "ikinci"}, headers={"X-Client-Id": "a"})
+        other = client.post("/chat", json={"question": "başka"}, headers={"X-Client-Id": "b"})
+        inner["codes"] = (same.status_code, other.status_code)
+        inner["detail"] = same.json()["detail"]
+        return dict(ANSWER)
+
+    monkeypatch.setattr(main, "generate_chat_response", answer)
+    first = client.post("/chat", json={"question": "birinci"}, headers={"X-Client-Id": "a"})
+    assert first.status_code == 200
+    assert inner["codes"][0] == 409 and "hâlâ cevaplanıyor" in inner["detail"]
+    assert inner["codes"][1] != 409  # farklı kullanıcı engellenmez
+
+    def boom(db, q, query_vec=None, **kw):
+        raise RuntimeError("beklenmeyen")
+
+    monkeypatch.setattr(main, "generate_chat_response", boom)
+    with pytest.raises(RuntimeError):
+        client.post("/chat", json={"question": "soru"}, headers={"X-Client-Id": "a"})
+    monkeypatch.setattr(main, "generate_chat_response", lambda db, q, query_vec=None, **kw: dict(ANSWER))
+    assert client.post("/chat", json={"question": "soru"}, headers={"X-Client-Id": "a"}).status_code == 200
+
+
+def test_chat_owner_key_falls_back_to_ip():
+    from starlette.requests import Request
+
+    def req(headers):
+        return Request({"type": "http", "headers": [(k.encode(), v.encode()) for k, v in headers],
+                        "client": ("10.0.0.1", 1234)})
+
+    assert main.chat_owner_key(req([("x-client-id", "abc")])) == "id:abc"
+    assert main.chat_owner_key(req([])) == "ip:10.0.0.1"
+    assert main.chat_owner_key(req([("x-client-id", "x" * 65)])) == "ip:10.0.0.1"

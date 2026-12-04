@@ -3,16 +3,13 @@
 İki katman:
 1. question_logs: Sorulan her soru ve cevabı /chat sırasında olduğu gibi kaydedilir
    (kişisel veriler gizlenerek). Gizlidir ve silinmez; analiz için kullanılabilir.
-2. faq_items: Herkese açık SSS. Cevaplanan her soru, cevap gönderildikten hemen
-   sonra arka planda SSS'ye işlenir (record_question). İşlenemeyenleri (ör. Groq
-   kotası dolu) ve belgesi değişen başlıkları gece görevi (rebuild_faq) tamamlar:
+2. faq_items: Herkese açık SSS. Gece çalışan görev (rebuild_faq) kayıtlardan üretir:
    - Aynı anlamdaki soruları tek başlıkta toplar (embedding aday bulur, dil modeli
      karar verir). Yalnızca embedding yetmez: "Bilgisayar Müh. kontenjanı kaç?" ile
      "Makine Müh. kontenjanı kaç?" 0.91 benzerlik verirken aynı anlamdaki
      "AGNO şartı nedir?" / "Not ortalamam en az kaç olmalı?" 0.65 verir.
-   - Yeni başlık, öğrencinin sorusu olduğu gibi ve botun o soruya verdiği cevapla
-     açılır (soru yeniden yazılmaz). Cevabın dayandığı belge o zamandan beri
-     değiştiyse cevap güncel belgeyle yeniden üretilir.
+   - Her başlık için dil modeline temiz, genel bir soru yazdırır (isim, numara,
+     selamlaşma listeye girmez) ve cevabı bu sorudan güncel belgelerle üretir.
    - Dayandığı belge pasife çekilmiş (ör. yeni takvim gelmiş) başlıkların cevabını
      yeniden üretir; artık cevaplanamıyorsa başlığı kaldırır.
    Liste, yeniden üretim beklenirken bile bayat cevap göstermez (list_faq filtresi).
@@ -22,16 +19,16 @@ Kullanıcıya ait hiçbir bilgi (IP, kimlik, oturum) saklanmaz.
 
 import logging
 import re
-import threading
 from datetime import datetime
 
 from app.core.database import SessionLocal
 from app.models.document import Document, FaqItem, QuestionLog, Template
 from app.services.rag_service import (
+    DUYURULAR_URL,
     answer_question,
+    embed_query,
     get_groq_client,
     get_groq_model,
-    _keyword_in_query,
     tr_lower,
 )
 from sqlalchemy import func
@@ -64,6 +61,21 @@ Hangi adayların yeni soruyla AYNI bilgiyi istediğine karar ver.
   "İME ne zaman başlıyor" ile "İME ne zaman bitiyor" FARKLIDIR).
 Yalnızca aynı olan adayların numaralarını virgülle yaz (örn. "2" veya "1,3").
 Hiçbiri aynı değilse yalnızca "YOK" yaz."""
+
+CANONICAL_QUESTION_PROMPT = """Bir öğrencinin İME (İşletmede Mesleki Eğitim) hakkındaki sorusunu,
+herkese açık "Sıkça Sorulan Sorular" listesinde gösterilecek bir soruya dönüştür.
+- Anlamı ve kapsamı aynen koru: bölüm adı, öğretim türü, tarih, belge adı gibi
+  ayrıntıları çıkarma, yenisini ekleme.
+- İsim, öğrenci numarası, iletişim bilgisi, selamlaşma, "hocam" gibi hitaplar ve
+  kişisel hikâyeyi çıkar.
+- Kısa, düzgün imlalı, resmi Türkçe tek bir soru cümlesi yaz; "İME" kısaltmasını
+  açılımını (parantez içinde vb.) yazmadan kullan.
+- Sana botun bu soruya verdiği CEVAP da verilebilir: sorunun konusunu ondan anla ama
+  konuyu asla değiştirme. Soru tek kelime veya eksikse ("sigorta", "kontenjan",
+  "takvim bağlantısı") cevabın verdiği bilgiyi soran bir soru yaz
+  (örn. "kontenjan" + Bilgisayar Mühendisliği kontenjanını veren cevap ->
+  "Bilgisayar Mühendisliği için İME kontenjanı kaç kişidir?").
+Yalnızca soruyu yaz, başka hiçbir şey yazma."""
 
 
 # ----------------------------------------------------------------- yardımcılar
@@ -104,36 +116,49 @@ def is_publishable(answer: str, sources: list[str], templates: list[dict]) -> bo
     return any(str(t["file_path"]) in answer for t in templates)
 
 
-# Konu grupları ve anahtar kelimeleri (kelime başında aranır; Türkçe ekler kabul:
-# "başvur" -> "başvurabilir", "rapor" -> "raporlu"). Eşit puanda listede önce gelen kazanır.
-# Öğrencilerin en çok sorduğu konular ayrı grup; geri kalan her şey "Diğer".
-# "Diğer"in anahtar kelimeleri, bu konulardaki soruların cevaptaki kelimeler
-# yüzünden yanlış gruba düşmesini önler ("ime nedir" cevabında "işletme" geçer).
-DEFAULT_TOPIC = "Diğer"
-TOPICS: list[tuple[str, tuple[str, ...]]] = [
-    ("Başvuru ve Kontenjan", ("başvur", "şart", "agno", "ortalama", "kimler", "disiplin", "katılabil", "kontenjan", "kaç kişi", "kaç öğrenci")),
-    ("Takvim ve Tarihler", ("tarih", "ne zaman", "takvim", "dönem", "başlı", "bitiyor", "biter", "son gün", "güz", "bahar")),
-    ("İşletme", ("işletme", "firma", "şirket", "anlaşmalı", "kuruluş", "kurum", "işyeri", "iş yeri", "mentör", "yurt dışı", "yurtdışı")),
-    ("Devamsızlık", ("devamsız", "izin", "raporlu", "sağlık raporu", "mazeret", "gitmedim", "gidemedim")),
-    ("Raporlar ve Belgeler", ("rapor", "şablon", "poster", "sunum", "form", "indir")),
-    (DEFAULT_TOPIC, ("sigorta", "sgk", "maaş", "ücret", "not", "başar", "değerlendir", "danışman", "tekrar", "yönerge", "nedir", "ne demek", "amacı")),
+# SSS konuları, öğrencinin İME sürecindeki sırasıyla (arayüz bu sırayla gösterir).
+# Kategori, cevabın kaynağına (yönerge, takvim, duyuru) göre değil sorunun konusuna
+# göre belirlenir: öğrenci "takvim belgesi"ni değil "başvuru tarihini" arar.
+CATEGORY_GENERAL = "Genel Bilgiler"
+CATEGORIES = [
+    CATEGORY_GENERAL,
+    "Başvuru ve Kontenjan",
+    "Takvim ve Tarihler",
+    "İşletme",
+    "Devam ve İzin",
+    "Sigorta ve Ücret",
+    "Rapor, Sunum ve Değerlendirme",
+    "Belgeler ve Formlar",
+]
+
+# Sıra önemlidir: ilk eşleşen kural kazanır. Kelimeler kelime başında aranır
+# ("rapor" -> "raporu", "raporlar"). Tarih soran her soru (başvuru, poster sunumu
+# dahil) önce "Takvim ve Tarihler"e girer; "raporlu" devamsızlıktır, "rapor" değil.
+CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("Takvim ve Tarihler", ("ne zaman", "tarih", "takvim", "son gün", "en geç", "hangi dönem",
+                            "hangi yarıyıl", "hangi ay", "başlıyor", "başlar", "bitiyor", "biter")),
+    ("Devam ve İzin", ("devamsız", "devam zorunlu", "izin", "raporlu", "raporsuz", "sağlık raporu",
+                       "doktor raporu", "mazeret", "hastalan", "gitmedim", "gidemedim", "gitmezsem")),
+    ("Sigorta ve Ücret", ("sigorta", "sgk", "maaş", "ücret", "ödeme", "ödüyor", "ödenir", "para",
+                          "iş kazası")),
+    ("Belgeler ve Formlar", ("şablon", "form", "dilekçe", "indir", "belge", "doküman", "bağlantı",
+                             "link", "pdf", "nereden ulaş", "nereden bul")),
+    ("Rapor, Sunum ve Değerlendirme", ("rapor", "poster", "sunum", "değerlendir", "not", "başarı",
+                                       "başarısız", "geçme", "puan", "bitirme projesi", "defter")),
+    ("İşletme", ("işletme", "firma", "şirket", "anlaşmalı", "kuruluş", "kurum", "iş yeri", "işyeri",
+                 "mentor", "mentör", "yurt dışı", "yurtdışı")),
+    ("Başvuru ve Kontenjan", ("başvur", "şart", "koşul", "agno", "ortalama", "kontenjan", "kimler",
+                              "katılabil", "yapabil", "disiplin", "kaç kişi", "kaç öğrenci", "seçil")),
 ]
 
 
-def _best_topic(text: str) -> str | None:
-    text = tr_lower(text)
-    scores = [
-        (sum(_keyword_in_query(k, text) for k in keywords), -i, name)
-        for i, (name, keywords) in enumerate(TOPICS)
-    ]
-    score, _, name = max(scores)
-    return name if score else None
-
-
-def categorize(question: str, answer: str = "") -> str:
-    """Konu grubu, sorunun içeriğine göre belirlenir (hangi belgeden cevaplandığına
-    göre değil). Soruda ipucu yoksa ("ime yönergesi" gibi kısa sorular) cevaba bakılır."""
-    return _best_topic(question) or _best_topic(answer) or DEFAULT_TOPIC
+def categorize(question: str) -> str:
+    """Sorunun konusuna göre SSS kategorisi; eşleşme yoksa "Genel Bilgiler"."""
+    text = tr_lower(question)
+    for category, keywords in CATEGORY_RULES:
+        if any(re.search(rf"(?<!\w){re.escape(k)}", text) for k in keywords):
+            return category
+    return CATEGORY_GENERAL
 
 
 def _chat(system_prompt: str, user_content: str) -> str:
@@ -162,63 +187,43 @@ def are_same_question(q1: str, q2: str) -> bool:
     return find_same_questions(q1, [q2]) == [0]
 
 
+def canonicalize_question(question: str, answer: str | None = None) -> str:
+    """SSS'de gösterilecek temiz, genel soru metnini üretir.
+
+    answer: botun bu soruya verdiği cevap. Kısa sorularda ("sigorta") model cevap
+    görmeden konuyu tahmin edip değiştirebiliyor; cevap konuyu sabitler.
+    """
+    content = f"SORU: {question}\n\nCEVAP: {answer}" if answer else question
+    canonical = _chat(CANONICAL_QUESTION_PROMPT, content).strip().strip('"“”')
+    # Model kişisel veriyi kaçırırsa diye bir kez daha maskele
+    return mask_personal_data(canonical) or question
+
+
 # ----------------------------------------------------------- /chat: kayıt
 
 
-def record_question(question: str, result: dict, query_vec: list[float]) -> None:
-    """/chat'ten, cevap gönderildikten sonra arka planda çağrılır: soruyu kaydeder
-    ve hemen SSS'ye işler. Hata sohbeti etkilemez."""
-    log_id = log_question(question, result, query_vec)
-    if log_id is not None:
-        add_to_faq(log_id)
-
-
-def log_question(question: str, result: dict, query_vec: list[float]) -> int | None:
-    """Soru-cevabı question_logs'a ekler, kaydın id'sini döndürür (hata olursa None).
-    Dil modeli çağrısı yapmaz."""
+def log_question(question: str, result: dict, query_vec: list[float]) -> None:
+    """Soru-cevabı question_logs'a ekler. /chat'ten arka planda çağrılır;
+    hata sohbeti etkilemez. Dil modeli çağrısı yapmaz."""
     db = SessionLocal()
     try:
-        log = QuestionLog(
-            question=mask_personal_data(question),
-            answer=mask_personal_data(result["answer"]),
-            sources=SOURCE_SEPARATOR.join(result["sources"]) or None,
-            question_embedding=query_vec,
-            is_answered=is_publishable(result["answer"], result["sources"], result["templates"]),
+        db.add(
+            QuestionLog(
+                question=mask_personal_data(question),
+                answer=mask_personal_data(result["answer"]),
+                sources=SOURCE_SEPARATOR.join(result["sources"]) or None,
+                question_embedding=query_vec,
+                is_answered=is_publishable(
+                    result["answer"], result["sources"], result["templates"]
+                ),
+            )
         )
-        db.add(log)
         db.commit()
-        return log.id  # type: ignore[return-value]
     except Exception:
         db.rollback()
         logger.exception("Soru kaydedilemedi")
-        return None
     finally:
         db.close()
-
-
-# Aynı anda gelen iki soru (veya gece görevi) aynı başlığı iki kez açmasın
-_faq_lock = threading.Lock()
-
-
-def add_to_faq(log_id: int) -> None:
-    """Kaydı hemen SSS'ye işler: aynı soru başlığı varsa ona ekler, yoksa yeni
-    başlık açar. Başarısız olursa (ör. Groq kotası dolu) kayıt işlenmemiş kalır
-    ve gece görevi onu yeniden dener."""
-    with _faq_lock:
-        db = SessionLocal()
-        try:
-            log = db.get(QuestionLog, log_id)
-            if log is None or log.clustered_at is not None:
-                return
-            _cluster_log(db, log, {"processed_logs": 0, "new_items": 0})
-            if log.faq_id is not None:
-                _recount(db, only_faq_id=log.faq_id)  # type: ignore[arg-type]
-            db.commit()
-        except Exception:
-            db.rollback()
-            logger.exception("Soru SSS'ye işlenemedi; gece görevinde yeniden denenecek")
-        finally:
-            db.close()
 
 
 # ------------------------------------------------------- gece görevi: SSS üretimi
@@ -228,7 +233,7 @@ def _apply_answer(item: FaqItem, result: dict) -> None:
     item.answer = result["answer"]
     item.reference_article = SOURCE_SEPARATOR.join(result["sources"]) or None
     item.source_document_ids = result["source_document_ids"] or None
-    item.category = categorize(str(item.question), result["answer"])
+    item.category = categorize(str(item.question))
     item.updated_at = datetime.utcnow()
 
 
@@ -238,6 +243,7 @@ def current_state(db: Session) -> tuple[set[int], set[str]]:
     # Cevaplardaki bağlantılar: şablonlar ve güncel yönerge/takvim PDF'leri
     template_paths = {str(t.file_path) for t in db.query(Template.file_path)}
     template_paths |= {str(d.source_url) for d in active_docs if d.source_url}
+    template_paths.add(DUYURULAR_URL)  # Eski duyuruya dayanan cevaplardaki güncellik notu
     return active_doc_ids, template_paths
 
 
@@ -285,68 +291,26 @@ def _find_matching_faq(db: Session, question: str, query_vec: list[float]) -> Fa
     return candidates[same[0]] if same else None
 
 
-def _source_doc_types(sources: list[str]) -> set[str]:
-    """Kaynak adlarından belge türleri ("…Takvimi" -> takvim, "…Yönergesi" -> yonerge)."""
-    types = set()
-    for source in sources:
-        if "Takvim" in source:
-            types.add("takvim")
-        elif "Yönerge" in source:
-            types.add("yonerge")
-    return types
-
-
-def _answer_from_log(db: Session, log: QuestionLog) -> tuple[dict, bool]:
-    """Botun bu soruya verdiği cevap, SSS başlığına yazılacak biçimde.
-
-    İkinci değer: cevabın dayandığı belgelerden biri soru sorulduktan sonra
-    değişti mi (yeni yönerge/takvim). Öyleyse cevap güncel olmayabilir.
-    """
-    sources = str(log.sources).split(SOURCE_SEPARATOR) if log.sources else []
-    types = _source_doc_types(sources)
-    docs = (
-        db.query(Document.id, Document.created_at)
-        .filter(Document.doc_type.in_(types), Document.is_active.is_(True))
-        .all()
-        if types
-        else []
-    )
-    outdated = any(d.created_at and log.created_at and d.created_at > log.created_at for d in docs)
-    result = {
-        "answer": log.answer,
-        "sources": sources,
-        # Kaynaksız ama bağlantı veren cevaplar (şablonlar) "Belgeler" kategorisine girer
-        "templates": [{"file_path": url} for url in _URL_RE.findall(str(log.answer))],
-        "source_document_ids": [] if outdated else sorted(d.id for d in docs),
-    }
-    return result, outdated
-
-
-def _new_item_from_log(log: QuestionLog, result: dict, is_approved: bool) -> FaqItem:
-    """Öğrencinin sorusu olduğu gibi başlık olur (yeniden yazılmaz)."""
-    now = datetime.utcnow()
-    item = FaqItem(
-        question=log.question,
-        question_embedding=list(log.question_embedding) if log.question_embedding is not None else None,
-        is_approved=is_approved,
-        ask_count=1,
-        created_at=now,
-        last_asked_at=log.created_at,
-    )
-    _apply_answer(item, result)
-    return item
-
-
 def _create_faq_item(db: Session, log: QuestionLog, stats: dict) -> FaqItem | None:
-    """Kayıttan yeni başlık: öğrencinin sorusu ve botun ona verdiği cevap.
-    Cevabın dayandığı belge o zamandan beri değiştiyse cevap güncel belgeyle yeniden üretilir."""
-    result, outdated = _answer_from_log(db, log)
-    if outdated:
-        result = answer_question(db, str(log.question), list(log.question_embedding))
+    canonical = canonicalize_question(str(log.question), str(log.answer or "") or None)
+    canonical_vec = embed_query(canonical)
+
+    # Temiz hâli zaten var olan bir başlıkla eşleşebilir
+    existing = _find_matching_faq(db, canonical, canonical_vec)
+    if existing is not None:
+        return existing
+
+    result = answer_question(db, canonical, canonical_vec)
     if not is_publishable(result["answer"], result["sources"], result["templates"]):
         return None
 
-    item = _new_item_from_log(log, result, is_approved=True)
+    item = FaqItem(
+        question=canonical,
+        question_embedding=canonical_vec,
+        is_approved=True,  # Yönetici onayı şimdilik yok; false yapılarak gizlenebilir
+        created_at=datetime.utcnow(),
+    )
+    _apply_answer(item, result)
     db.add(item)
     db.flush()
     stats["new_items"] += 1
@@ -361,56 +325,51 @@ def _cluster_new_logs(db: Session, stats: dict) -> None:
         .all()
     )
     for log in logs:
-        _cluster_log(db, log, stats)
+        if log.is_answered:
+            vec = list(log.question_embedding)
+            item = _find_matching_faq(db, str(log.question), vec) or _create_faq_item(
+                db, log, stats
+            )
+            if item is not None:
+                log.faq_id = item.id
+        log.clustered_at = datetime.utcnow()
+        stats["processed_logs"] += 1
+        db.flush()
 
 
-def _cluster_log(db: Session, log: QuestionLog, stats: dict) -> None:
-    """Cevaplanan soruyu aynı sorunun başlığına ekler ya da yeni başlık açar.
-    Cevaplanamayan sorular SSS'ye girmez, yalnızca işlendi olarak işaretlenir."""
-    if log.is_answered:
-        vec = list(log.question_embedding)
-        item = _find_matching_faq(db, str(log.question), vec) or _create_faq_item(db, log, stats)
-        if item is not None:
-            log.faq_id = item.id
-    log.clustered_at = datetime.utcnow()
-    stats["processed_logs"] += 1
-    db.flush()
-
-
-def _recount(db: Session, only_faq_id: int | None = None) -> None:
-    """Başlıkların soru sayısını ve son sorulma zamanını yeniden hesaplar
-    (only_faq_id verilirse yalnızca o başlığın)."""
-    logs = db.query(QuestionLog.faq_id, func.count(QuestionLog.id), func.max(QuestionLog.created_at))
-    items = db.query(FaqItem)
-    if only_faq_id is not None:
-        logs = logs.filter(QuestionLog.faq_id == only_faq_id)
-        items = items.filter(FaqItem.id == only_faq_id)
-    stats = {
-        faq_id: (count, last)
-        for faq_id, count, last in logs.filter(QuestionLog.faq_id.isnot(None)).group_by(QuestionLog.faq_id)
-    }
-    for item in items:
-        count, last = stats.get(item.id, (0, item.last_asked_at))
-        item.ask_count = count or 1
-        item.last_asked_at = last
+def _recount(db: Session) -> None:
+    counts = dict(
+        db.query(QuestionLog.faq_id, func.count(QuestionLog.id))
+        .filter(QuestionLog.faq_id.isnot(None))
+        .group_by(QuestionLog.faq_id)
+        .all()
+    )
+    last_asked = dict(
+        db.query(QuestionLog.faq_id, func.max(QuestionLog.created_at))
+        .filter(QuestionLog.faq_id.isnot(None))
+        .group_by(QuestionLog.faq_id)
+        .all()
+    )
+    for item in db.query(FaqItem).all():
+        item.ask_count = counts.get(item.id, 0) or 1
+        item.last_asked_at = last_asked.get(item.id, item.last_asked_at)
 
 
 def rebuild_faq() -> dict:
-    """SSS'yi günceller: bayat cevapları yeniler, gün içinde işlenemeyen soruları
-    başlıklara dağıtır, sayıları yeniden hesaplar. Gece görevi ve elle çalıştırma için."""
+    """SSS'yi günceller: bayat cevapları yeniler, yeni soruları başlıklara dağıtır,
+    sayıları yeniden hesaplar. Gece görevi ve elle çalıştırma için."""
     stats = {"refreshed": 0, "removed": 0, "processed_logs": 0, "new_items": 0, "needs_review": 0}
-    with _faq_lock:
-        db = SessionLocal()
-        try:
-            _refresh_stale_items(db, stats)
-            _cluster_new_logs(db, stats)
-            _recount(db)
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+    db = SessionLocal()
+    try:
+        _refresh_stale_items(db, stats)
+        _cluster_new_logs(db, stats)
+        _recount(db)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
     return stats
 
 
@@ -439,7 +398,6 @@ def current_versions_of(db: Session, doc_ids: list[int]) -> list[int]:
 def set_manual_answer(db: Session, item: FaqItem, answer: str) -> None:
     """Yöneticinin yazdığı cevabı kaydeder. Gece görevi bu cevaba dokunmaz."""
     item.answer = answer
-    item.category = categorize(str(item.question), answer)
     item.is_manual = True
     item.edited_at = datetime.utcnow()
     item.updated_at = item.edited_at
@@ -473,10 +431,21 @@ def faq_for_log(db: Session, log: QuestionLog) -> FaqItem:
             .first()
         )
     if item is None:
-        result, outdated = _answer_from_log(db, log)
-        # Cevaplanamayan sorunun bot cevabı ("hüküm yok") ve belgesi değişmiş eski
-        # cevap yayınlanmaz; yönetici kendi cevabını yazınca görünür olur
-        item = _new_item_from_log(log, result, is_approved=bool(log.is_answered) and not outdated)
+        now = datetime.utcnow()
+        item = FaqItem(
+            question=log.question,
+            question_embedding=vec,
+            answer=log.answer,
+            reference_article=log.sources,
+            category=categorize(str(log.question)),
+            # Cevaplanamayan sorunun bot cevabı ("hüküm yok") yayınlanmaz;
+            # yönetici kendi cevabını yazınca görünür olur
+            is_approved=bool(log.is_answered),
+            ask_count=1,
+            created_at=now,
+            updated_at=now,
+            last_asked_at=log.created_at,
+        )
         db.add(item)
         db.flush()
     log.faq_id = item.id
@@ -487,8 +456,12 @@ def faq_for_log(db: Session, log: QuestionLog) -> FaqItem:
 
 def restore_bot_answer(db: Session, item: FaqItem) -> bool:
     """Yönetici cevabını bırakıp cevabı güncel belgelerden yeniden üretir.
-    Güncel belgelerle cevap üretilemiyorsa hiçbir şeyi değiştirmez ve False döner."""
-    result = answer_question(db, str(item.question), list(item.question_embedding))
+    Güncel belgelerle cevap üretilemiyorsa hiçbir şeyi değiştirmez ve False döner.
+    Komisyon cevapları bağlama alınmaz; aksi hâlde bot bu başlığın kendi yönetici
+    cevabını kopyalardı."""
+    result = answer_question(
+        db, str(item.question), list(item.question_embedding), include_commission=False
+    )
     if not is_publishable(result["answer"], result["sources"], result["templates"]):
         return False
     _apply_answer(item, result)
@@ -501,8 +474,7 @@ def restore_bot_answer(db: Session, item: FaqItem) -> bool:
 
 
 def list_faq(db: Session) -> list[dict]:
-    """Herkese açık liste (ana sayfada "Sorulan Sorular"): en çok sorulan en üstte,
-    eşitlikte en son sorulan. Arayüz "En son sorulan" sıralamasını kendisi yapar.
+    """Herkese açık SSS: en çok sorulandan aza, eşitlikte en son sorulana göre.
 
     Dayandığı belge değişmiş (bayat) başlıklar, gece görevi cevaplarını
     yenileyene kadar gösterilmez. Yöneticinin yazdığı cevaplar bu durumda da

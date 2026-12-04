@@ -403,3 +403,38 @@
   question: CENG İME anlaşmalı olunan şirketlerin listesi nerede?
   contains: ["anlasmali-kuruluslar"]
   templates: ["Anlaşmalı Kuruluşlar"]
+
+# ---------------------------- Bölüm duyurusu: Poster Sunumu / Final Dosyası SSS (13.06.2026)
+# Cevapta şablon bağlantısı olmamalı (soru şablonu istemiyor).
+# Duyuru 90 günden eski olduğu için cevabın sonunda güncellik notu ve duyurular
+# sayfasının bağlantısı beklenir; kaynak parantez içinde değil yalnızca notta yazar
+# (rag_service.announcement_note, remove_citation). Kaynak kontrolü result["sources"] üzerinden yapılır.
+- id: duyuru-final-rapor-teslim
+  question: İME final raporunu elden mi teslim edeceğim yoksa dijital olarak mı?
+  contains: ["dijital", "güncelliğini yitirmiş olabilir", "ceng.balikesir.edu.tr/duyurular"]
+  sources: ["13.06.2026 tarihli"]
+  not_contains: ["1778843008243", "docs.google.com"]  # alakasız şablon bağlantısı yok
+
+- id: duyuru-imza-kase-sayfa
+  question: Mentor imzası ve kaşe final raporunun her sayfasında olmalı mı?
+  contains: ["giriş", "son sayfa"]
+  sources: ["13.06.2026 tarihli"]
+  not_contains: ["1778843008243", "docs.google.com"]  # alakasız şablon bağlantısı yok
+
+- id: duyuru-elektronik-imza
+  question: Mentorum final raporunu elektronik imzayla imzalayabilir mi?
+  contains: ["ıslak imza"]
+  sources: ["13.06.2026 tarihli"]
+  not_contains: ["1778843008243", "docs.google.com"]  # alakasız şablon bağlantısı yok
+
+- id: duyuru-poster-boyut
+  question: Poster hangi boyutta basılacak?
+  contains: ["50", "70"]
+  sources: ["13.06.2026 tarihli"]
+  not_contains: ["1778843008243", "docs.google.com"]  # alakasız şablon bağlantısı yok
+
+- id: duyuru-sunuma-gelmeme
+  question: Poster sunumuna gelmezsem ne olur?
+  contains: [["bütünleme", "bütte", "büte"]]
+  sources: ["13.06.2026 tarihli"]
+  not_contains: ["1778843008243", "docs.google.com"]  # alakasız şablon bağlantısı yok

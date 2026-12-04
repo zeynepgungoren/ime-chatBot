@@ -1,4 +1,5 @@
-"""Yönetici API'si: soru analizi, soru üzerinden SSS düzenleme ve gece görevi.
+"""Yönetici API'si: soru analizi, soru üzerinden SSS düzenleme, komisyona iletilen
+soruların cevaplanması ve gece görevi.
 
 Erişim .env'deki ADMIN_TOKEN ile korunur ("Authorization: Bearer <token>").
 ADMIN_TOKEN tanımlı değilse yönetici uçları tamamen kapalıdır (404).
@@ -12,13 +13,15 @@ from typing import Annotated
 
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
-from app.models.document import FaqItem, NightlyRun, QuestionLog
-from app.scripts.nightly import (
-    NightlyAlreadyRunning,
-    email_alerts_recipient,
-    is_nightly_running,
-    run_nightly,
-    send_test_email,
+from app.models.document import FaqItem, ForwardedQuestion, NightlyRun, QuestionLog
+from app.scripts.nightly import NightlyAlreadyRunning, is_nightly_running, run_nightly
+from app.services.forward_service import (
+    STATUS_ANSWERED,
+    STATUS_CLOSED,
+    STATUS_PENDING,
+    answer_forward,
+    close_forward,
+    notify_student,
 )
 from app.services.faq_service import (
     SOURCE_SEPARATOR,
@@ -99,11 +102,17 @@ def summary(db: DbSession, days: int = Query(14, ge=1, le=90)):
     faq_total = db.query(func.count(FaqItem.id)).scalar()
     faq_hidden = db.query(func.count(FaqItem.id)).filter(FaqItem.is_approved.is_(False)).scalar()
     last_run = db.query(NightlyRun).order_by(NightlyRun.started_at.desc()).first()
+    forwarded_pending = (
+        db.query(func.count(ForwardedQuestion.id))
+        .filter(ForwardedQuestion.status == STATUS_PENDING)
+        .scalar()
+    )
 
     return {
         "questions": {"total": total, "answered": int(answered), "unanswered": total - int(answered)},
         "daily": daily,
         "faq": {"total": faq_total, "hidden": faq_hidden},
+        "forwarded_pending": forwarded_pending,
         "last_nightly_run": _run_dict(last_run),
         "nightly_running": is_nightly_running(),
     }
@@ -295,6 +304,100 @@ def restore_faq_bot_answer(faq_id: int, db: DbSession):
     return _faq_response(db, item)
 
 
+# ------------------------------------------------- komisyona iletilen sorular
+
+FORWARD_STATUSES = {STATUS_PENDING, STATUS_ANSWERED, STATUS_CLOSED}
+
+
+def _forward_dict(f: ForwardedQuestion) -> dict:
+    faq = f.faq_item
+    return {
+        "id": f.id,
+        "question": f.question,
+        "email": f.email,
+        "status": f.status,
+        "created_at": f.created_at,
+        "answered_at": f.answered_at,
+        "email_sent_at": f.email_sent_at,
+        "email_error": f.email_error,
+        "faq": {"id": faq.id, "question": faq.question, "answer": faq.answer} if faq else None,
+    }
+
+
+def _get_forward(db: Session, forward_id: int) -> ForwardedQuestion:
+    item = db.get(ForwardedQuestion, forward_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="İletilen soru bulunamadı.")
+    return item
+
+
+@router.get("/forwarded")
+def forwarded_questions(
+    db: DbSession,
+    status: str = Query(STATUS_PENDING),
+    limit: int = Query(100, ge=1, le=500),
+):
+    """Öğrencilerin İME Komisyonu'na ilettiği sorular. Bekleyenler eskiden yeniye
+    (ilk gelen ilk cevaplansın), diğerleri yeniden eskiye."""
+    if status not in FORWARD_STATUSES:
+        raise HTTPException(status_code=422, detail="Bilinmeyen durum.")
+    order = (
+        ForwardedQuestion.created_at.asc()
+        if status == STATUS_PENDING
+        else ForwardedQuestion.created_at.desc()
+    )
+    items = (
+        db.query(ForwardedQuestion)
+        .filter(ForwardedQuestion.status == status)
+        .order_by(order)
+        .limit(limit)
+        .all()
+    )
+    return [_forward_dict(f) for f in items]
+
+
+class ForwardAnswer(BaseModel):
+    # SSS'de gösterilecek soru metni (öğrencinin sorusundan kişisel ayrıntılar çıkarılabilir)
+    question: str = Field(min_length=1, max_length=500)
+    answer: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/forwarded/{forward_id}/answer")
+def answer_forwarded(forward_id: int, payload: ForwardAnswer, db: DbSession):
+    """Soruyu cevaplar: cevap SSS'de yayımlanır ve öğrenciye e-postayla gönderilir."""
+    item = _get_forward(db, forward_id)
+    if item.status != STATUS_PENDING:
+        raise HTTPException(status_code=409, detail="Bu soru zaten cevaplanmış veya kapatılmış.")
+    question, answer = payload.question.strip(), payload.answer.strip()
+    if not question or not answer:
+        raise HTTPException(status_code=422, detail="Soru ve cevap boş olamaz.")
+    answer_forward(db, item, question, answer)
+    db.commit()
+    return _forward_dict(item)
+
+
+@router.post("/forwarded/{forward_id}/resend-email")
+def resend_forwarded_email(forward_id: int, db: DbSession):
+    """Gönderilemeyen cevap e-postasını yeniden dener."""
+    item = _get_forward(db, forward_id)
+    if item.status != STATUS_ANSWERED or not item.email or item.faq_item is None:
+        raise HTTPException(status_code=409, detail="Gönderilecek bekleyen bir e-posta yok.")
+    notify_student(item, str(item.faq_item.answer))
+    db.commit()
+    return _forward_dict(item)
+
+
+@router.post("/forwarded/{forward_id}/close")
+def close_forwarded(forward_id: int, db: DbSession):
+    """Soruyu cevaplamadan kapatır; öğrencinin e-posta adresi silinir."""
+    item = _get_forward(db, forward_id)
+    if item.status != STATUS_PENDING:
+        raise HTTPException(status_code=409, detail="Bu soru zaten cevaplanmış veya kapatılmış.")
+    close_forward(item)
+    db.commit()
+    return _forward_dict(item)
+
+
 @router.get("/nightly-runs")
 def nightly_runs(db: DbSession, limit: int = Query(20, ge=1, le=100)):
     runs = db.query(NightlyRun).order_by(NightlyRun.started_at.desc()).limit(limit).all()
@@ -315,28 +418,3 @@ def trigger_nightly(background_tasks: BackgroundTasks):
         raise HTTPException(status_code=409, detail="Gece görevi zaten çalışıyor.")
     background_tasks.add_task(_run_manually)
     return {"status": "başlatıldı"}
-
-
-@router.get("/email-alerts")
-def email_alerts():
-    """Gece görevi hata verirse uyarı e-postası gidecek mi, kime."""
-    to = email_alerts_recipient()
-    return {"configured": to is not None, "to": to}
-
-
-@router.post("/email-alerts/test")
-def test_email_alert():
-    """Ayarları denemek için test e-postası gönderir. Hata mesajı (ör. yanlış şifre)
-    olduğu gibi döner ki ayar hatası gerçek bir hata gecesinden önce görülsün."""
-    if not email_alerts_recipient():
-        raise HTTPException(
-            status_code=400,
-            detail="E-posta ayarları eksik: .env içinde SMTP_HOST ve ALERT_EMAIL_TO tanımlanmalı.",
-        )
-    try:
-        to = send_test_email()
-    except Exception as exc:
-        raise HTTPException(
-            status_code=502, detail=f"Test e-postası gönderilemedi: {exc.__class__.__name__}: {exc}"
-        ) from exc
-    return {"sent_to": to}

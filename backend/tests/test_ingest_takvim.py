@@ -142,3 +142,80 @@ def test_fetch_template_links_finds_partner_companies_page(monkeypatch):
         assert any(_keyword_in_query(k, tr_lower(question)) for k in keywords), question
     # Genel bir işletme sorusu bu bağlantıyı getirmemeli
     assert not any(_keyword_in_query(k, tr_lower("İşletme öğrenciyi takip etmek zorunda mı?")) for k in keywords)
+
+
+def test_fetch_template_links_skips_cooperation_protocol_template(monkeypatch):
+    """İşbirliği/protokol şablonu öğrencilere verilmediği için alınmaz."""
+    from bs4 import BeautifulSoup
+
+    import app.scripts.ingest_takvim_templates as ingest
+
+    html = """<main>
+      <a href="/uploads/1759926184500.docx">İşletmede Mesleki Eğitim İşbirliği Şablonu</a>
+      <a href="/uploads/protokol.docx">İME Protokolü</a>
+      <a href="/uploads/rapor.docx">Örnek Final Raporu Şablonu</a>
+    </main>"""
+    monkeypatch.setattr(ingest, "fetch_html", lambda _c, _u: BeautifulSoup(html, "html.parser"))
+
+    found = ingest.fetch_template_links(None)
+    assert [t["name"] for t in found] == ["Örnek Final Raporu Şablonu"]
+
+
+def test_announcement_date_from_url():
+    from datetime import date
+
+    from app.scripts.ingest_takvim_templates import announcement_date
+
+    url = "https://ceng.balikesir.edu.tr/duyurular/isletmede-mesleki-egitim-takvimi-uzatildi-202612031416"
+    assert announcement_date(url) == date(2026, 12, 3)
+    assert announcement_date("https://ceng.balikesir.edu.tr/duyurular/takvim") is None
+
+
+def test_find_takvim_announcement_scans_past_page_three_and_stops_at_end(monkeypatch):
+    """Takvim duyurusu listede aşağı düşse de bulunur; liste bitince tarama durur."""
+    from bs4 import BeautifulSoup
+
+    import app.scripts.ingest_takvim_templates as ingest
+
+    pages = {
+        n: f'<a href="duyurular/sinav-programi-{n}">Sınav Programı {n}</a>' for n in range(1, 6)
+    }
+    pages[6] = '<a href="duyurular/ime-takvim-202611051000">İşletmede Mesleki Eğitim (İME) Takvim ve Kontenjanları</a>'
+    requested = []
+
+    def fake_fetch(_client, url):
+        n = int(url.split("page=")[1]) if "page=" in url else 1
+        requested.append(n)
+        return BeautifulSoup(pages.get(n, "<p>Duyuru yok</p>"), "html.parser")
+
+    monkeypatch.setattr(ingest, "fetch_html", fake_fetch)
+    assert ingest.find_takvim_announcement_url(None).endswith("ime-takvim-202611051000")
+    assert requested == [1, 2, 3, 4, 5, 6]
+
+    del pages[6]
+    requested.clear()
+    assert ingest.find_takvim_announcement_url(None) is None
+    assert requested == [1, 2, 3, 4, 5, 6]  # 6. sayfa boş: liste bitti, 7-10 istenmez
+
+
+def test_older_takvim_does_not_replace_active_one():
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.scripts.ingest_takvim_templates import is_older_than_active
+
+    def db_with(active):
+        chain = SimpleNamespace()
+        chain.filter = lambda *a: chain
+        chain.order_by = lambda *a: chain
+        chain.first = lambda: active
+        return SimpleNamespace(query=lambda _m: chain)
+
+    active = SimpleNamespace(published_at=date(2026, 11, 5), academic_year="2026-2027")
+    assert is_older_than_active(db_with(active), date(2025, 11, 7), "2025-2026")
+    assert not is_older_than_active(db_with(active), date(2026, 12, 3), "2026-2027")  # uzatma duyurusu
+    # Tarih bilinmiyorsa akademik yıla bakılır
+    no_date = SimpleNamespace(published_at=None, academic_year="2026-2027")
+    assert is_older_than_active(db_with(no_date), None, "2025-2026")
+    assert not is_older_than_active(db_with(no_date), None, "2026-2027")
+    assert not is_older_than_active(db_with(None), date(2025, 1, 1), "2024-2025")  # kayıtlı takvim yok

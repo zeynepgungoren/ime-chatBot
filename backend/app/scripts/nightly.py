@@ -9,17 +9,14 @@ e-posta gönderilir.
 
 API çalışırken her gece kendiliğinden çalışır (app.main içindeki zamanlayıcı).
 Elle çalıştırmak için:  python -m app.scripts.nightly
-E-posta ayarlarını denemek için:  python -m app.scripts.nightly --test-email
 """
 
 import json
 import logging
 import os
-import smtplib
 import threading
 import time
 from datetime import datetime
-from email.message import EmailMessage
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -27,6 +24,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 
 from app.core.database import SessionLocal
+from app.core.mailer import send_email, smtp_configured
 from app.models.document import NightlyRun
 from app.scripts.ingest import ingest_yonerge
 from app.scripts.ingest_takvim_templates import ingest_all
@@ -51,59 +49,22 @@ def report_has_error(report: dict) -> bool:
     return False
 
 
-def email_alerts_recipient() -> str | None:
-    """Uyarı e-postası ayarlıysa alıcı adres(ler)i, değilse None."""
-    if os.getenv("SMTP_HOST") and os.getenv("ALERT_EMAIL_TO"):
-        return os.environ["ALERT_EMAIL_TO"]
-    return None
-
-
-def send_email(subject: str, body: str) -> None:
-    """ALERT_EMAIL_TO adresine e-posta gönderir; başarısız olursa istisna fırlatır.
-    Port 465 ise doğrudan SSL, değilse (587) STARTTLS kullanılır."""
-    to = email_alerts_recipient()
-    if not to:
-        raise RuntimeError("E-posta ayarları eksik: .env içinde SMTP_HOST ve ALERT_EMAIL_TO tanımlanmalı.")
-    port = int(os.getenv("SMTP_PORT", "587"))
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = os.getenv("SMTP_FROM") or os.getenv("SMTP_USER") or "ime-asistani@localhost"
-    msg["To"] = to
-    msg.set_content(body)
-
-    smtp_class = smtplib.SMTP_SSL if port == 465 else smtplib.SMTP
-    with smtp_class(os.environ["SMTP_HOST"], port, timeout=30) as smtp:
-        if smtp_class is smtplib.SMTP and os.getenv("SMTP_STARTTLS", "true").lower() != "false":
-            smtp.starttls()
-        if os.getenv("SMTP_USER"):
-            smtp.login(os.environ["SMTP_USER"], os.getenv("SMTP_PASSWORD", ""))
-        smtp.send_message(msg)
-
-
 def send_alert_email(report: dict) -> bool:
     """SMTP ayarlıysa hata raporunu e-postayla gönderir. Gönderildiyse True."""
-    if not email_alerts_recipient():
+    to = os.getenv("ALERT_EMAIL_TO")
+    if not smtp_configured() or not to:
         return False
+    body = (
+        "Gece görevinin bir veya daha fazla adımı başarısız oldu. Mevcut belgeler ve "
+        "SSS korunuyor; ayrıntılar yönetici ekranında (/admin).\n\n"
+        + json.dumps(report, ensure_ascii=False, indent=2, default=str)
+    )
     try:
-        send_email(
-            "İME Asistanı: gece görevinde hata",
-            "Gece görevinin bir veya daha fazla adımı başarısız oldu. Mevcut belgeler ve "
-            "SSS korunuyor; ayrıntılar yönetici ekranında (/admin).\n\n"
-            + json.dumps(report, ensure_ascii=False, indent=2, default=str),
-        )
+        send_email(to, "İME Asistanı: gece görevinde hata", body)
         return True
     except Exception:
         logger.exception("Uyarı e-postası gönderilemedi")
         return False
-
-
-def send_test_email() -> str:
-    """Ayarları denemek için test e-postası gönderir; alıcıyı döndürür (hata olursa istisna)."""
-    send_email(
-        "İME Asistanı: test e-postası",
-        "Bu bir test e-postasıdır. Gece görevi bir adımda hata verirse uyarı bu adrese gelecek.",
-    )
-    return email_alerts_recipient() or ""
 
 
 _run_lock = threading.Lock()
@@ -142,11 +103,9 @@ def _run_steps(trigger: str) -> dict:
         logger.info("Gece görevi | %s (%.1f sn): %s", name, time.monotonic() - started, report[name])
 
     has_error = report_has_error(report)
-    if has_error and email_alerts_recipient():
-        # Gönderilemediyse bu da rapora yazılsın; yoksa uyarının gelmediği fark edilmez
-        sent = send_alert_email(report)
-        report["uyari_epostasi"] = "gönderildi" if sent else "gönderilemedi (ayrıntı sunucu kaydında)"
     _save_run(trigger, started_at, report, has_error)
+    if has_error:
+        send_alert_email(report)
     return report
 
 
@@ -171,11 +130,6 @@ def _save_run(trigger: str, started_at: datetime, report: dict, has_error: bool)
 
 
 if __name__ == "__main__":
-    import sys
-
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    if "--test-email" in sys.argv:  # python -m app.scripts.nightly --test-email
-        print("Test e-postası gönderildi:", send_test_email())
-        sys.exit(0)
     for step_name, result in run_nightly(trigger="elle").items():
         print(f"{step_name}: {result}")

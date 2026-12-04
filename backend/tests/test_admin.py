@@ -74,9 +74,7 @@ def test_run_nightly_saves_report_and_alerts_on_error(monkeypatch):
         ("sss", lambda: {"new_items": 0}),
     ])
     monkeypatch.setattr(nightly, "_save_run", lambda *a: saved.append(a))
-    monkeypatch.setattr(nightly, "send_alert_email", lambda report: alerts.append(dict(report)) or True)
-    monkeypatch.setenv("SMTP_HOST", "smtp.ornek.edu.tr")
-    monkeypatch.setenv("ALERT_EMAIL_TO", "komisyon@ornek.edu.tr")
+    monkeypatch.setattr(nightly, "send_alert_email", lambda report: alerts.append(report))
 
     report = nightly.run_nightly(trigger="elle")
 
@@ -84,8 +82,7 @@ def test_run_nightly_saves_report_and_alerts_on_error(monkeypatch):
     assert report["takvim_ve_sablonlar"].startswith("hata: ConnectionError")
     assert report["sss"] == {"new_items": 0}  # önceki adımın hatası sonrakini durdurmaz
     assert saved and saved[0][0] == "elle" and saved[0][3] is True
-    assert len(alerts) == 1 and alerts[0]["takvim_ve_sablonlar"] == report["takvim_ve_sablonlar"]
-    assert report["uyari_epostasi"] == "gönderildi"  # rapora da yazılır
+    assert alerts == [report]
 
 
 def test_send_alert_email(monkeypatch):
@@ -110,7 +107,9 @@ def test_send_alert_email(monkeypatch):
         def send_message(self, msg):
             sent.append(("send", msg["To"], msg["Subject"], msg.get_content()))
 
-    monkeypatch.setattr(nightly.smtplib, "SMTP", FakeSMTP)
+    import app.core.mailer as mailer
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP", FakeSMTP)
     monkeypatch.delenv("SMTP_HOST", raising=False)
     assert nightly.send_alert_email({"x": "hata"}) is False  # ayar yoksa gönderilmez
 
@@ -214,56 +213,3 @@ def test_question_faq_errors(client, question_faq):
     assert client.post("/admin/api/questions/99/faq", json={"is_approved": False}, headers=h).status_code == 404
     assert client.post("/admin/api/questions/1/faq", json={"answer": "   "}, headers=h).status_code == 422
     assert question_faq.created == []  # hatalı istekte başlık açılmaz
-
-
-def test_send_email_uses_ssl_on_port_465(monkeypatch):
-    used = []
-
-    class FakeSSL:
-        def __init__(self, host, port, timeout):
-            used.append(("ssl", host, port))
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def starttls(self):
-            used.append(("starttls",))
-
-        def login(self, *a):
-            pass
-
-        def send_message(self, msg):
-            used.append(("send", msg["To"]))
-
-    monkeypatch.setattr(nightly.smtplib, "SMTP_SSL", FakeSSL)
-    monkeypatch.setenv("SMTP_HOST", "smtp.ornek.edu.tr")
-    monkeypatch.setenv("SMTP_PORT", "465")
-    monkeypatch.setenv("ALERT_EMAIL_TO", "komisyon@ornek.edu.tr")
-    assert nightly.send_test_email() == "komisyon@ornek.edu.tr"
-    assert used == [("ssl", "smtp.ornek.edu.tr", 465), ("send", "komisyon@ornek.edu.tr")]  # STARTTLS yok
-
-
-def test_test_email_requires_settings(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
-    monkeypatch.delenv("SMTP_HOST", raising=False)
-    monkeypatch.delenv("ALERT_EMAIL_TO", raising=False)
-    h = {"Authorization": "Bearer dogru-anahtar"}
-    assert client.get("/admin/api/email-alerts", headers=h).json() == {"configured": False, "to": None}
-    r = client.post("/admin/api/email-alerts/test", headers=h)
-    assert r.status_code == 400 and "SMTP_HOST" in r.json()["detail"]
-
-
-def test_test_email_reports_smtp_error(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
-    monkeypatch.setenv("SMTP_HOST", "smtp.ornek.edu.tr")
-    monkeypatch.setenv("ALERT_EMAIL_TO", "komisyon@ornek.edu.tr")
-
-    def fail():
-        raise OSError("Authentication failed")
-
-    monkeypatch.setattr(admin, "send_test_email", fail)
-    r = client.post("/admin/api/email-alerts/test", headers={"Authorization": "Bearer dogru-anahtar"})
-    assert r.status_code == 502 and "Authentication failed" in r.json()["detail"]
