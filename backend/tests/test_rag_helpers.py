@@ -78,3 +78,28 @@ def test_requested_documents_with_capital_turkish_i():
     links = [{"id": "belge-1", "name": "Yönerge", "file_path": "https://x/y.pdf",
               "file_format": "PDF", "doc_type": "yonerge"}]
     assert [d["id"] for d in find_requested_documents("YÖNERGEYİ İNDİR", links)] == ["belge-1"]
+
+
+def test_find_matching_templates_only_when_template_is_requested():
+    """Şablon kartı yalnızca şablonun kendisi istendiğinde; anlaşmalı kuruluşlar
+    sayfası ise liste sorusunun cevabı olduğu için istek kelimesi aranmadan döner."""
+    from app.services import rag_service
+
+    templates = [
+        SimpleNamespace(id=1, name="Örnek Final Raporu Şablonu", file_path="r.docx",
+                        file_format="DOCX", keywords="rapor, final raporu, yazım, şablon, format"),
+        SimpleNamespace(id=2, name="Örnek Final Poster Şablonu", file_path="p", file_format="LINK",
+                        keywords="poster, sunum, jüri, görsel, şablon"),
+        SimpleNamespace(id=3, name="Mühendislik Fakültesi Anlaşmalı Kuruluşlar", file_path="a",
+                        file_format="LINK", keywords="anlaşmalı, şirketler, firmalar"),
+    ]
+    db = SimpleNamespace(query=lambda _model: SimpleNamespace(all=lambda: templates))
+
+    def names(q):
+        return [t["name"] for t in rag_service.find_matching_templates(db, q)]
+
+    assert names("İME final raporunu elden mi teslim edeceğim?") == []
+    assert names("Poster hangi boyutta basılacak?") == []
+    assert names("Final raporu şablonu nerede?") == ["Örnek Final Raporu Şablonu"]
+    assert names("Poster için örnek var mı?") == ["Örnek Final Poster Şablonu"]
+    assert names("Hangi firmalarda İME yapabilirim?") == ["Mühendislik Fakültesi Anlaşmalı Kuruluşlar"]

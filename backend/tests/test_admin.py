@@ -107,7 +107,9 @@ def test_send_alert_email(monkeypatch):
         def send_message(self, msg):
             sent.append(("send", msg["To"], msg["Subject"], msg.get_content()))
 
-    monkeypatch.setattr(nightly.smtplib, "SMTP", FakeSMTP)
+    import app.core.mailer as mailer
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP", FakeSMTP)
     monkeypatch.delenv("SMTP_HOST", raising=False)
     assert nightly.send_alert_email({"x": "hata"}) is False  # ayar yoksa gönderilmez
 

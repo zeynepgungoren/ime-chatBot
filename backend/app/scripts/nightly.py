@@ -14,11 +14,9 @@ Elle çalıştırmak için:  python -m app.scripts.nightly
 import json
 import logging
 import os
-import smtplib
 import threading
 import time
 from datetime import datetime
-from email.message import EmailMessage
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -26,6 +24,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 
 from app.core.database import SessionLocal
+from app.core.mailer import send_email, smtp_configured
 from app.models.document import NightlyRun
 from app.scripts.ingest import ingest_yonerge
 from app.scripts.ingest_takvim_templates import ingest_all
@@ -52,25 +51,16 @@ def report_has_error(report: dict) -> bool:
 
 def send_alert_email(report: dict) -> bool:
     """SMTP ayarlıysa hata raporunu e-postayla gönderir. Gönderildiyse True."""
-    host, to = os.getenv("SMTP_HOST"), os.getenv("ALERT_EMAIL_TO")
-    if not host or not to:
+    to = os.getenv("ALERT_EMAIL_TO")
+    if not smtp_configured() or not to:
         return False
-    msg = EmailMessage()
-    msg["Subject"] = "İME Asistanı: gece görevinde hata"
-    msg["From"] = os.getenv("SMTP_FROM") or os.getenv("SMTP_USER") or "ime-asistani@localhost"
-    msg["To"] = to
-    msg.set_content(
+    body = (
         "Gece görevinin bir veya daha fazla adımı başarısız oldu. Mevcut belgeler ve "
         "SSS korunuyor; ayrıntılar yönetici ekranında (/admin).\n\n"
         + json.dumps(report, ensure_ascii=False, indent=2, default=str)
     )
     try:
-        with smtplib.SMTP(host, int(os.getenv("SMTP_PORT", "587")), timeout=30) as smtp:
-            if os.getenv("SMTP_STARTTLS", "true").lower() != "false":
-                smtp.starttls()
-            if os.getenv("SMTP_USER"):
-                smtp.login(os.environ["SMTP_USER"], os.getenv("SMTP_PASSWORD", ""))
-            smtp.send_message(msg)
+        send_email(to, "İME Asistanı: gece görevinde hata", body)
         return True
     except Exception:
         logger.exception("Uyarı e-postası gönderilemedi")

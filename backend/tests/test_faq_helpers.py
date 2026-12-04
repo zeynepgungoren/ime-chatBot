@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from app.services.faq_service import (
     normalize_question,
+    CATEGORIES,
     categorize,
     is_publishable,
     is_stale,
@@ -33,11 +34,36 @@ def test_is_publishable():
     assert not is_publishable("Bu konuda hüküm bulunmamaktadır.", [], tpl)
 
 
-def test_categorize_uses_primary_source():
-    assert categorize(["İME Uygulama Yönergesi, Madde 11(2)-c", "2026-2027 Bahar İME Takvimi"], []) == "Yönerge"
-    assert categorize(["2026-2027 Bahar İME Takvimi"], []) == "Takvim"
-    assert categorize([], [{"file_path": "x"}]) == "Belgeler"
-    assert categorize([], []) == "Genel"
+def test_categorize_by_topic():
+    # Gerçek SSS sorularından; kategori kaynağa değil sorunun konusuna göre
+    cases = {
+        "İME nedir?": "Genel Bilgiler",
+        "İME'ye başvurmak için AGNO kaç olmalı?": "Başvuru ve Kontenjan",
+        "Endüstri Mühendisliği için İME kontenjanı kaçtır?": "Başvuru ve Kontenjan",
+        "Kimler İME'ye başvurabilir?": "Başvuru ve Kontenjan",
+        "Başvuru formunu en geç ne zaman teslim etmeliyim?": "Takvim ve Tarihler",
+        "İME hangi dönemde yapılır?": "Takvim ve Tarihler",
+        "Poster sunumu tarihleri ne zaman?": "Takvim ve Tarihler",
+        "İME'de en fazla kaç gün devamsızlık yapabilirim?": "Devam ve İzin",
+        "İki gün raporlu, dört gün raporsuz işe gitmezsem ne olur?": "Devam ve İzin",
+        "İME öğrencisinin sigortasını kim öder?": "Sigorta ve Ücret",
+        "İME öğrencisinin maaşını okul mu ödüyor?": "Sigorta ve Ücret",
+        "Final raporu şablonu nerede?": "Belgeler ve Formlar",
+        "İME yönergesine nereden ulaşabilirim?": "Belgeler ve Formlar",
+        "İME Uygulama Yönergesi neyi düzenler?": "Genel Bilgiler",
+        "İME takviminin PDF bağlantısı nedir?": "Takvim ve Tarihler",
+        "Fakültenin anlaşmalı olduğu kuruluşlar hangileri?": "İşletme",
+        "İME'de başarısız olursam ne olur?": "Rapor, Sunum ve Değerlendirme",
+        "Bitirme projesine bahar yarıyılında devam edip İME posterini sunabilir miyim?":
+            "Rapor, Sunum ve Değerlendirme",
+        "İME için işletmeyi kim buluyor?": "İşletme",
+        "Anlaşmalı şirketler hangileri?": "İşletme",
+        "İşletme beni takip etmek zorunda mı?": "İşletme",
+    }
+    for question, category in cases.items():
+        assert categorize(question) == category, question
+    assert all(c in CATEGORIES for c in cases.values())
+    assert categorize("Notunu nasıl öğrenirim?") == "Rapor, Sunum ve Değerlendirme"
 
 
 def test_normalize_question():

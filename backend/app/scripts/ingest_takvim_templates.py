@@ -1,11 +1,12 @@
 import hashlib
 import re
 import sys
+from datetime import date
 from urllib.parse import urljoin, urlparse
 
 import httpx
 from app.core.database import SessionLocal
-from app.models.document import Template
+from app.models.document import Document, Template
 from app.scripts.ingest import (
     IME_PAGE_URL,
     download_pdf,
@@ -14,13 +15,14 @@ from app.scripts.ingest import (
     pdf_text,
     save_document_version,
 )
-from app.services.rag_service import tr_lower
+from app.services.rag_service import DUYURULAR_URL, PAGE_LINK_RULES, tr_lower
 from bs4 import BeautifulSoup
 from sqlalchemy.orm import Session
 
-DUYURULAR_URL = "https://ceng.balikesir.edu.tr/duyurular"
-
-DUYURU_MAX_PAGES = 3  # Takvim duyurusu için taranacak duyuru listesi sayfası
+# Takvim duyurusu için taranacak en fazla duyuru listesi sayfası. Bir sayfada ~12
+# duyuru (~2,5 ay) var; takvim Kasım'da yayımlanıp Haziran'a kadar kullanıldığı için
+# 3 sayfa yetmiyordu. Takvim bulununca tarama durur; 10 sayfa ~2 yıl eder.
+DUYURU_MAX_PAGES = 10
 DUYURU_MAX_DEPTH = 2  # Duyurudan PDF'e kadar izlenecek en fazla ara sayfa
 # Mevcut takvimden 9 parça çıkıyor; bunun altı ayrıştırmanın bozulduğunu gösterir
 MIN_TAKVIM_CHUNKS = 3
@@ -52,21 +54,61 @@ def fetch_html(client: httpx.Client, url: str) -> BeautifulSoup:
     return BeautifulSoup(resp.text, "html.parser")
 
 
+_SLUG_DATE_RE = re.compile(r"-(20\d{2})(\d{2})(\d{2})\d{4}/?$")  # ...-202612031416
+
+
+def announcement_date(url: str) -> date | None:
+    """Duyuru adresinin sonundaki zaman damgasından yayın tarihi (yoksa None)."""
+    match = _SLUG_DATE_RE.search(urlparse(url).path)
+    if not match:
+        return None
+    try:
+        return date(*map(int, match.groups()))
+    except ValueError:
+        return None
+
+
 def find_takvim_announcement_url(client: httpx.Client) -> str | None:
     """Bölüm duyurularında en güncel İME takvim duyurusunun adresini bulur.
 
-    Duyurular yeniden eskiye sıralı olduğu için ilk eşleşme en günceldir.
+    Duyurular yeniden eskiye sıralı olduğu için ilk eşleşme en günceldir; bulununca
+    tarama durur. Duyuru kalmayan sayfaya gelinirse (liste bitti) de durur.
     """
     for page in range(1, DUYURU_MAX_PAGES + 1):
         page_url = DUYURULAR_URL if page == 1 else f"{DUYURULAR_URL}?page={page}"
         soup = fetch_html(client, page_url)
+        found_any = False
         for link in soup.find_all("a", href=True):
             href = urljoin(page_url, str(link["href"]))
             if "/duyurular/" not in urlparse(href).path:
                 continue
+            found_any = True
             if is_ime_takvim_title(link.get_text(" ", strip=True)):
                 return href
+        if not found_any:
+            break
     return None
+
+
+def is_older_than_active(db: Session, announced: date | None, academic_year: str) -> bool:
+    """Bulunan takvim, kayıtlı aktif takvimden eski mi?
+
+    Tarama derinleşince güncel takvimin duyurusu başlığından tanınamazsa geçen yılın
+    takvimi bulunabilir; bu durumda yeni takvim eskisiyle ezilmemelidir. Önce duyuru
+    tarihleri, tarih yoksa akademik yıllar karşılaştırılır.
+    """
+    active = (
+        db.query(Document)
+        .filter(Document.doc_type == "takvim", Document.is_active.is_(True))
+        .order_by(Document.id.desc())
+        .first()
+    )
+    if active is None:
+        return False
+    if announced and active.published_at:
+        return announced < active.published_at
+    active_year = str(active.academic_year or "")
+    return bool(active_year) and academic_year < active_year
 
 
 def find_takvim_pdf_url(client: httpx.Client, page_url: str, depth: int = 0) -> str | None:
@@ -97,37 +139,14 @@ def find_takvim_pdf_url(client: httpx.Client, page_url: str, depth: int = 0) -> 
     return None
 
 
-# İME sayfasındaki web sayfası bağlantıları: (adreste geçen parça, gösterilecek ad,
-# anahtar kelimeler). Bu bağlantıların görünen metni adresin kendisi olduğu için
-# metinden tanınamaz. Anahtar kelimeler liste sorusunu hedefler ("hangi şirketlerde",
-# "anlaşmalı firmalar"); tek başına "işletme"/"firma" her İME sorusunda geçtiği için yok.
-PAGE_LINK_RULES = [
-    (
-        "anlasmali-kurulus",
-        "Mühendislik Fakültesi Anlaşmalı Kuruluşlar",
-        "anlaşmalı, anlasmali, protokollü, protokol yapılan, kuruluşlar, kurumlar, "
-        "şirketler, firmalar, işletmeler",
-    ),
-]
-
-
 def fetch_template_links(client: httpx.Client) -> list[dict]:
     """İME sayfasından şablon belgelerin (form, rapor, poster, sunum) linklerini bulur."""
     soup = fetch_html(client, IME_PAGE_URL)
     templates_found = []
 
-    # Şablon belgeleri eşleştirmek için anahtar kelimeler
+    # Şablon belgeleri eşleştirmek için anahtar kelimeler. İşbirliği/protokol
+    # şablonu bilerek alınmaz (komisyon öğrencilere bu şablonun verilmesini istemedi).
     template_rules = [
-        (
-            "işbirliği",
-            "İME İşbirliği ve Başvuru Protokolü",
-            "protokol, sözleşme, başvuru, işbirliği, imza",
-        ),
-        (
-            "protokol",
-            "İME İşbirliği ve Başvuru Protokolü",
-            "protokol, sözleşme, başvuru, işbirliği, imza",
-        ),
         (
             "rapor",
             "İME Final Raporu Şablonu",
@@ -354,11 +373,19 @@ def ingest_all(force: bool = False) -> dict[str, str]:
         if takvim_url:
             print(f"3. İME Takvimi PDF'i bulundu: {takvim_url}")
             file_hash = hashlib.sha256(pdf_bytes).hexdigest()
-            if find_active_document(db, "takvim", file_hash) and not force:
+            announced = announcement_date(str(announcement_url))
+            existing = find_active_document(db, "takvim", file_hash)
+            if existing is not None and announced and existing.published_at is None:
+                existing.published_at = announced  # eski kayıtlara duyuru tarihini ekle
+            if existing is not None and not force:
                 print("   -> Akademik Takvim zaten güncel, atlandı (yeniden işlemek için --force).")
             else:
                 chunks_data, academic_year = parse_takvim_chunks(pdf_bytes)
-                if len(chunks_data) < MIN_TAKVIM_CHUNKS:
+                if existing is None and is_older_than_active(db, announced, academic_year):
+                    # Güncel takvimin duyurusu bulunamadı, geçen dönemin duyurusu bulundu
+                    print("UYARI: Bulunan takvim kayıtlı takvimden eski; mevcut takvim korunuyor.")
+                    status["takvim"] = "değişmedi (bulunan takvim daha eski)"
+                elif len(chunks_data) < MIN_TAKVIM_CHUNKS:
                     # PDF biçimi değişmiş olabilir; çalışan takvimi bozma
                     print(
                         f"UYARI: Takvimden yalnızca {len(chunks_data)} parça çıktı; "
@@ -376,6 +403,7 @@ def ingest_all(force: bool = False) -> dict[str, str]:
                         file_hash=file_hash,
                         academic_year=academic_year,
                         chunks=chunks_data,
+                        published_at=announced,
                     )
                     print("   -> Akademik Takvim veritabanına kaydedildi.")
                     status["takvim"] = "güncellendi"

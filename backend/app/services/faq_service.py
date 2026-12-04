@@ -24,6 +24,7 @@ from datetime import datetime
 from app.core.database import SessionLocal
 from app.models.document import Document, FaqItem, QuestionLog, Template
 from app.services.rag_service import (
+    DUYURULAR_URL,
     answer_question,
     embed_query,
     get_groq_client,
@@ -69,6 +70,11 @@ herkese açık "Sıkça Sorulan Sorular" listesinde gösterilecek bir soruya dö
   kişisel hikâyeyi çıkar.
 - Kısa, düzgün imlalı, resmi Türkçe tek bir soru cümlesi yaz; "İME" kısaltmasını
   açılımını (parantez içinde vb.) yazmadan kullan.
+- Sana botun bu soruya verdiği CEVAP da verilebilir: sorunun konusunu ondan anla ama
+  konuyu asla değiştirme. Soru tek kelime veya eksikse ("sigorta", "kontenjan",
+  "takvim bağlantısı") cevabın verdiği bilgiyi soran bir soru yaz
+  (örn. "kontenjan" + Bilgisayar Mühendisliği kontenjanını veren cevap ->
+  "Bilgisayar Mühendisliği için İME kontenjanı kaç kişidir?").
 Yalnızca soruyu yaz, başka hiçbir şey yazma."""
 
 
@@ -110,16 +116,49 @@ def is_publishable(answer: str, sources: list[str], templates: list[dict]) -> bo
     return any(str(t["file_path"]) in answer for t in templates)
 
 
-def categorize(sources: list[str], templates: list[dict]) -> str:
-    """Kategori, cevabın ana (ilk) kaynağına göre belirlenir."""
-    if sources:
-        if "Takvim" in sources[0]:
-            return "Takvim"
-        if "Yönerge" in sources[0]:
-            return "Yönerge"
-    if templates:
-        return "Belgeler"
-    return "Genel"
+# SSS konuları, öğrencinin İME sürecindeki sırasıyla (arayüz bu sırayla gösterir).
+# Kategori, cevabın kaynağına (yönerge, takvim, duyuru) göre değil sorunun konusuna
+# göre belirlenir: öğrenci "takvim belgesi"ni değil "başvuru tarihini" arar.
+CATEGORY_GENERAL = "Genel Bilgiler"
+CATEGORIES = [
+    CATEGORY_GENERAL,
+    "Başvuru ve Kontenjan",
+    "Takvim ve Tarihler",
+    "İşletme",
+    "Devam ve İzin",
+    "Sigorta ve Ücret",
+    "Rapor, Sunum ve Değerlendirme",
+    "Belgeler ve Formlar",
+]
+
+# Sıra önemlidir: ilk eşleşen kural kazanır. Kelimeler kelime başında aranır
+# ("rapor" -> "raporu", "raporlar"). Tarih soran her soru (başvuru, poster sunumu
+# dahil) önce "Takvim ve Tarihler"e girer; "raporlu" devamsızlıktır, "rapor" değil.
+CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("Takvim ve Tarihler", ("ne zaman", "tarih", "takvim", "son gün", "en geç", "hangi dönem",
+                            "hangi yarıyıl", "hangi ay", "başlıyor", "başlar", "bitiyor", "biter")),
+    ("Devam ve İzin", ("devamsız", "devam zorunlu", "izin", "raporlu", "raporsuz", "sağlık raporu",
+                       "doktor raporu", "mazeret", "hastalan", "gitmedim", "gidemedim", "gitmezsem")),
+    ("Sigorta ve Ücret", ("sigorta", "sgk", "maaş", "ücret", "ödeme", "ödüyor", "ödenir", "para",
+                          "iş kazası")),
+    ("Belgeler ve Formlar", ("şablon", "form", "dilekçe", "indir", "belge", "doküman", "bağlantı",
+                             "link", "pdf", "nereden ulaş", "nereden bul")),
+    ("Rapor, Sunum ve Değerlendirme", ("rapor", "poster", "sunum", "değerlendir", "not", "başarı",
+                                       "başarısız", "geçme", "puan", "bitirme projesi", "defter")),
+    ("İşletme", ("işletme", "firma", "şirket", "anlaşmalı", "kuruluş", "kurum", "iş yeri", "işyeri",
+                 "mentor", "mentör", "yurt dışı", "yurtdışı")),
+    ("Başvuru ve Kontenjan", ("başvur", "şart", "koşul", "agno", "ortalama", "kontenjan", "kimler",
+                              "katılabil", "yapabil", "disiplin", "kaç kişi", "kaç öğrenci", "seçil")),
+]
+
+
+def categorize(question: str) -> str:
+    """Sorunun konusuna göre SSS kategorisi; eşleşme yoksa "Genel Bilgiler"."""
+    text = tr_lower(question)
+    for category, keywords in CATEGORY_RULES:
+        if any(re.search(rf"(?<!\w){re.escape(k)}", text) for k in keywords):
+            return category
+    return CATEGORY_GENERAL
 
 
 def _chat(system_prompt: str, user_content: str) -> str:
@@ -148,9 +187,14 @@ def are_same_question(q1: str, q2: str) -> bool:
     return find_same_questions(q1, [q2]) == [0]
 
 
-def canonicalize_question(question: str) -> str:
-    """SSS'de gösterilecek temiz, genel soru metnini üretir."""
-    canonical = _chat(CANONICAL_QUESTION_PROMPT, question).strip().strip('"“”')
+def canonicalize_question(question: str, answer: str | None = None) -> str:
+    """SSS'de gösterilecek temiz, genel soru metnini üretir.
+
+    answer: botun bu soruya verdiği cevap. Kısa sorularda ("sigorta") model cevap
+    görmeden konuyu tahmin edip değiştirebiliyor; cevap konuyu sabitler.
+    """
+    content = f"SORU: {question}\n\nCEVAP: {answer}" if answer else question
+    canonical = _chat(CANONICAL_QUESTION_PROMPT, content).strip().strip('"“”')
     # Model kişisel veriyi kaçırırsa diye bir kez daha maskele
     return mask_personal_data(canonical) or question
 
@@ -189,7 +233,7 @@ def _apply_answer(item: FaqItem, result: dict) -> None:
     item.answer = result["answer"]
     item.reference_article = SOURCE_SEPARATOR.join(result["sources"]) or None
     item.source_document_ids = result["source_document_ids"] or None
-    item.category = categorize(result["sources"], result["templates"])
+    item.category = categorize(str(item.question))
     item.updated_at = datetime.utcnow()
 
 
@@ -199,6 +243,7 @@ def current_state(db: Session) -> tuple[set[int], set[str]]:
     # Cevaplardaki bağlantılar: şablonlar ve güncel yönerge/takvim PDF'leri
     template_paths = {str(t.file_path) for t in db.query(Template.file_path)}
     template_paths |= {str(d.source_url) for d in active_docs if d.source_url}
+    template_paths.add(DUYURULAR_URL)  # Eski duyuruya dayanan cevaplardaki güncellik notu
     return active_doc_ids, template_paths
 
 
@@ -247,7 +292,7 @@ def _find_matching_faq(db: Session, question: str, query_vec: list[float]) -> Fa
 
 
 def _create_faq_item(db: Session, log: QuestionLog, stats: dict) -> FaqItem | None:
-    canonical = canonicalize_question(str(log.question))
+    canonical = canonicalize_question(str(log.question), str(log.answer or "") or None)
     canonical_vec = embed_query(canonical)
 
     # Temiz hâli zaten var olan bir başlıkla eşleşebilir
@@ -386,14 +431,13 @@ def faq_for_log(db: Session, log: QuestionLog) -> FaqItem:
             .first()
         )
     if item is None:
-        sources = str(log.sources).split(SOURCE_SEPARATOR) if log.sources else []
         now = datetime.utcnow()
         item = FaqItem(
             question=log.question,
             question_embedding=vec,
             answer=log.answer,
             reference_article=log.sources,
-            category=categorize(sources, []),
+            category=categorize(str(log.question)),
             # Cevaplanamayan sorunun bot cevabı ("hüküm yok") yayınlanmaz;
             # yönetici kendi cevabını yazınca görünür olur
             is_approved=bool(log.is_answered),
@@ -412,8 +456,12 @@ def faq_for_log(db: Session, log: QuestionLog) -> FaqItem:
 
 def restore_bot_answer(db: Session, item: FaqItem) -> bool:
     """Yönetici cevabını bırakıp cevabı güncel belgelerden yeniden üretir.
-    Güncel belgelerle cevap üretilemiyorsa hiçbir şeyi değiştirmez ve False döner."""
-    result = answer_question(db, str(item.question), list(item.question_embedding))
+    Güncel belgelerle cevap üretilemiyorsa hiçbir şeyi değiştirmez ve False döner.
+    Komisyon cevapları bağlama alınmaz; aksi hâlde bot bu başlığın kendi yönetici
+    cevabını kopyalardı."""
+    result = answer_question(
+        db, str(item.question), list(item.question_embedding), include_commission=False
+    )
     if not is_publishable(result["answer"], result["sources"], result["templates"]):
         return False
     _apply_answer(item, result)

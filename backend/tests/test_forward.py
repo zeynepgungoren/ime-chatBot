@@ -1,0 +1,287 @@
+"""Cevaplanamayan sorunun İME Komisyonu'na iletilmesi (ağ/veritabanı gerektirmez)."""
+
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+import app.admin as admin
+import app.main as main
+import app.services.forward_service as fw
+from app.core.database import get_db
+from app.core.mailer import EmailNotConfigured
+from app.core.rate_limit import SlidingWindowRateLimiter
+from app.services.faq_service import categorize
+from app.services.rag_service import is_no_answer
+
+NO_ANSWER = (
+    "Bu konuda İME yönergesinde açık bir hüküm bulunmamaktadır. Detaylı bilgi ve "
+    "değerlendirme için Bilgisayar Mühendisliği İME Komisyonu ile iletişime geçmelisiniz."
+)
+
+
+class FakeSession:
+    def __init__(self, items=None):
+        self.items = items or {}
+        self.added, self.commits = [], 0
+
+    def get(self, _model, key):
+        return self.items.get(key)
+
+    def add(self, obj):
+        self.added.append(obj)
+
+    def flush(self):
+        for i, obj in enumerate(self.added, start=100):
+            if getattr(obj, "id", None) is None:
+                obj.id = i
+
+    def commit(self):
+        self.commits += 1
+
+
+# ------------------------------------------------------------------ anahtar
+
+
+def test_forward_token_requires_admin_and_binds_question(monkeypatch):
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
+    assert fw.forward_token("Soru?") is None  # yönetici ekranı kapalı: iletme yok
+    assert not fw.verify_forward_token("Soru?", "x")
+
+    monkeypatch.setenv("ADMIN_TOKEN", "anahtar")
+    token = fw.forward_token("Soru?")
+    assert token and fw.verify_forward_token("Soru?", token)
+    assert not fw.verify_forward_token("Başka soru?", token)  # başka metin iletilemez
+    monkeypatch.setenv("ADMIN_TOKEN", "yeni-anahtar")
+    assert not fw.verify_forward_token("Soru?", token)
+
+
+def test_is_valid_email():
+    assert fw.is_valid_email("ogrenci@ogr.balikesir.edu.tr")
+    for bad in ("", "ogrenci", "ogrenci@", "@balikesir.edu.tr", "a b@c.com", "a@b", "a@b.c"):
+        assert not fw.is_valid_email(bad), bad
+
+
+def test_is_no_answer_and_category():
+    assert is_no_answer(NO_ANSWER, [])
+    assert not is_no_answer(NO_ANSWER, ["İME Uygulama Yönergesi, Madde 9"])
+    assert not is_no_answer("AGNO en az 2.50 olmalıdır.", [])
+    assert categorize("Yaz okulunda İME yapılabilir mi?") == "Genel Bilgiler"
+
+
+# ---------------------------------------------------------------- /chat akışı
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "anahtar")
+    monkeypatch.setattr(main, "embed_query", lambda q: [0.0] * 1024)
+    monkeypatch.setattr(main, "log_question", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "condense_question", lambda q, h: q)
+    monkeypatch.setattr(main, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
+    monkeypatch.setattr(main, "forward_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
+    monkeypatch.setattr(admin, "_failed_logins", SlidingWindowRateLimiter([(600, 100)]))
+    db = FakeSession()
+    main.app.dependency_overrides[get_db] = lambda: db
+    c = TestClient(main.app)
+    c.db = db
+    yield c
+    main.app.dependency_overrides.clear()
+
+
+def _answer(monkeypatch, answer, sources):
+    monkeypatch.setattr(main, "generate_chat_response", lambda db, q, query_vec=None, **kw: {
+        "answer": answer, "sources": sources, "templates": []})
+
+
+def test_chat_offers_forward_only_when_bot_cannot_answer(client, monkeypatch):
+    _answer(monkeypatch, NO_ANSWER, [])
+    data = client.post("/chat", json={"question": "Yaz okulunda İME yapabilir miyim?"}).json()
+    assert data["forward"]["question"] == "Yaz okulunda İME yapabilir miyim?"
+    assert fw.verify_forward_token(data["forward"]["question"], data["forward"]["token"])
+
+    _answer(monkeypatch, "AGNO en az 2.50 olmalıdır.", ["İME Uygulama Yönergesi, Madde 11(2)"])
+    assert "forward" not in client.post("/chat", json={"question": "AGNO?"}).json()
+
+    monkeypatch.delenv("ADMIN_TOKEN")  # yönetici ekranı kapalı: soruyu cevaplayacak kimse yok
+    _answer(monkeypatch, NO_ANSWER, [])
+    assert "forward" not in client.post("/chat", json={"question": "Soru?"}).json()
+
+
+def test_forward_endpoint_validates_and_saves(client, monkeypatch):
+    saved = []
+
+    def fake_create(db, q, email):
+        saved.append((q, email))
+        return SimpleNamespace(id=7)
+
+    monkeypatch.setattr(main, "create_forward", fake_create)
+    question = "Yaz okulunda İME yapabilir miyim?"
+    token = fw.forward_token(question)
+
+    def post(**overrides):
+        body = {"question": question, "token": token}
+        return client.post("/chat/forward", json={**body, **overrides})
+
+    assert post(email="gecersiz").status_code == 422
+    assert post(token="sahte").status_code == 400
+    assert post(question="Başka bir metin").status_code == 400  # imza bu metne ait değil
+    assert saved == []
+
+    r = post()  # e-posta istenmeden iletilir
+    assert r.status_code == 201 and "iletildi" in r.json()["detail"]
+    assert r.json()["id"] == 7 and fw.verify_email_token(7, r.json()["email_token"])
+    assert "e-posta" not in r.json()["detail"]
+    assert post(email="  ").status_code == 201  # boş e-posta = e-postasız
+    r = post(email="  ogrenci@ogr.balikesir.edu.tr ")
+    assert r.status_code == 201 and "e-posta adresinize" in r.json()["detail"]
+    assert saved == [(question, None), (question, None), (question, "ogrenci@ogr.balikesir.edu.tr")]
+    assert client.db.commits == 3
+
+
+def test_forward_add_email_endpoint(client, monkeypatch):
+    pending = _pending(id=5, email=None)
+    client.db.items = {5: pending, 6: _pending(id=6, status=fw.STATUS_ANSWERED)}
+
+    def post(fid, **overrides):
+        body = {"token": fw.email_token(fid), "email": "ogrenci@ogr.balikesir.edu.tr"}
+        return client.post(f"/chat/forward/{fid}/email", json={**body, **overrides})
+
+    assert post(5, email="gecersiz").status_code == 422
+    assert post(5, token=fw.email_token(6)).status_code == 400  # başka kaydın anahtarı
+    assert post(6).status_code == 409  # artık beklemiyor
+    assert pending.email is None
+
+    assert post(5).status_code == 200
+    assert pending.email == "ogrenci@ogr.balikesir.edu.tr" and client.db.commits == 1
+
+
+def test_attach_email_keeps_other_students_address(monkeypatch):
+    created = []
+    monkeypatch.setattr(fw, "create_forward", lambda db, q, email: created.append((q, email)) or "yeni")
+    item = _pending(email=None)
+    assert fw.attach_email(None, item, "a@ornek.edu.tr") is item and item.email == "a@ornek.edu.tr"
+    assert fw.attach_email(None, item, "a@ornek.edu.tr") is item and created == []
+    assert fw.attach_email(None, item, "b@ornek.edu.tr") == "yeni"  # ayrı kayıt
+    assert item.email == "a@ornek.edu.tr" and created == [(item.question, "b@ornek.edu.tr")]
+
+
+def test_answer_without_email_publishes_silently(monkeypatch):
+    monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
+    monkeypatch.setattr(fw, "send_email", lambda *a: pytest.fail("e-posta gönderilmemeli"))
+    item = _pending(email=None)
+    fw.answer_forward(FakeSession(), item, "Soru?", "Cevap.")
+    assert item.status == fw.STATUS_ANSWERED and item.email_error is None
+
+
+def test_forward_endpoint_rate_limit(client, monkeypatch):
+    monkeypatch.setattr(main, "create_forward", lambda *a: SimpleNamespace(id=1))
+    monkeypatch.setattr(main, "forward_rate_limiter", SlidingWindowRateLimiter([(3600, 2)]))
+    token = fw.forward_token("Soru?")
+    body = {"question": "Soru?", "token": token, "email": "a@ornek.edu.tr"}
+    codes = [client.post("/chat/forward", json=body).status_code for _ in range(3)]
+    assert codes == [201, 201, 429]
+
+
+# ------------------------------------------------------- cevaplama ve e-posta
+
+
+def _pending(**kw):
+    base = dict(id=1, question="Yaz okulunda İME yapabilir miyim?", email="a@ornek.edu.tr",
+                status=fw.STATUS_PENDING, created_at=datetime(2026, 12, 1), answered_at=None,
+                email_sent_at=None, email_error=None, faq_id=None, faq_item=None)
+    return SimpleNamespace(**{**base, **kw})
+
+
+def test_answer_forward_publishes_faq_and_emails_student(monkeypatch):
+    sent = []
+    monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
+    monkeypatch.setattr(fw, "send_email", lambda to, subject, body: sent.append((to, subject, body)))
+    db, item = FakeSession(), _pending()
+
+    faq = fw.answer_forward(db, item, "Yaz okulunda İME yapılabilir mi?", "Hayır, yapılamaz.")
+
+    assert (faq.category, faq.is_manual, faq.is_approved) == ("Genel Bilgiler", True, True)
+    assert faq.reference_article == "İME Komisyonu cevabı"
+    assert faq.question == "Yaz okulunda İME yapılabilir mi?"
+    assert item.status == fw.STATUS_ANSWERED and item.faq_id == faq.id
+    assert sent[0][0] == "a@ornek.edu.tr" and "Hayır, yapılamaz." in sent[0][2]
+    assert item.email is None and item.email_sent_at is not None  # adres gönderimden sonra silinir
+
+
+def test_answer_forward_cleans_unedited_student_question(monkeypatch):
+    monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
+    monkeypatch.setattr(fw, "send_email", lambda *a: None)
+    monkeypatch.setattr(fw, "canonicalize_question", lambda q, a: "İME maaşını okul mu öder?")
+    item = _pending(question="maaşı okul mu ödüyor")
+    faq = fw.answer_forward(FakeSession(), item, "maaşı okul mu ödüyor", "Hayır.")
+    assert faq.question == "İME maaşını okul mu öder?" and faq.category == "Sigorta ve Ücret"
+
+    def down(q, a):
+        raise RuntimeError("Groq yok")
+
+    monkeypatch.setattr(fw, "canonicalize_question", down)  # dil modeli yoksa olduğu gibi
+    item = _pending(question="maaşı okul mu ödüyor")
+    assert fw.answer_forward(FakeSession(), item, "maaşı okul mu ödüyor", "Hayır.").question == (
+        "maaşı okul mu ödüyor")
+
+
+def test_answer_forward_keeps_email_when_sending_fails(monkeypatch):
+    monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
+
+    def not_configured(*a):
+        raise EmailNotConfigured("yok")
+
+    monkeypatch.setattr(fw, "send_email", not_configured)
+    item = _pending()
+    fw.answer_forward(FakeSession(), item, "Soru?", "Cevap.")
+    assert item.status == fw.STATUS_ANSWERED  # cevap yine de yayımlanır
+    assert item.email == "a@ornek.edu.tr" and "SMTP" in item.email_error  # yeniden denenebilir
+
+    def broken(*a):
+        raise ConnectionError("bağlantı yok")
+
+    monkeypatch.setattr(fw, "send_email", broken)
+    fw.notify_student(item, "Cevap.")
+    assert "bağlantı yok" in item.email_error and item.email_sent_at is None
+
+
+def test_close_forward_deletes_email():
+    item = _pending()
+    fw.close_forward(item)
+    assert item.status == fw.STATUS_CLOSED and item.email is None
+
+
+# ------------------------------------------------------------------ yönetici
+
+
+def test_admin_answer_and_close_endpoints(client, monkeypatch):
+    h = {"Authorization": "Bearer anahtar"}
+    pending, done = _pending(id=1), _pending(id=2, status=fw.STATUS_ANSWERED)
+    client.db.items = {1: pending, 2: done}
+    answered = []
+
+    def fake_answer(db, item, question, answer):
+        answered.append((item.id, question, answer))
+        item.status = fw.STATUS_ANSWERED
+
+    monkeypatch.setattr(admin, "answer_forward", fake_answer)
+
+    assert client.post("/admin/api/forwarded/9/answer", json={"question": "S", "answer": "C"}, headers=h).status_code == 404
+    assert client.post("/admin/api/forwarded/2/answer", json={"question": "S", "answer": "C"}, headers=h).status_code == 409
+    assert client.post("/admin/api/forwarded/1/answer", json={"question": " ", "answer": "C"}, headers=h).status_code == 422
+
+    r = client.post("/admin/api/forwarded/1/answer", json={"question": " Soru? ", "answer": " Cevap. "}, headers=h)
+    assert r.status_code == 200 and r.json()["status"] == fw.STATUS_ANSWERED
+    assert answered == [(1, "Soru?", "Cevap.")]
+    assert client.post("/admin/api/forwarded/1/close", headers=h).status_code == 409  # artık beklemiyor
+
+    client.db.items[3] = _pending(id=3)
+    r = client.post("/admin/api/forwarded/3/close", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == fw.STATUS_CLOSED and r.json()["email"] is None
+
+
+def test_admin_forwarded_rejects_unknown_status(client):
+    r = client.get("/admin/api/forwarded?status=hepsi", headers={"Authorization": "Bearer anahtar"})
+    assert r.status_code == 422
