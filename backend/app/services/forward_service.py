@@ -23,7 +23,7 @@ import re
 from datetime import datetime
 
 from app.core.mailer import EmailNotConfigured, send_email
-from app.models.document import FaqItem, ForwardedQuestion
+from app.models.document import FaqItem, ForwardedQuestion, QuestionLog
 from app.services.faq_service import canonicalize_question, categorize, mask_personal_data
 from app.services.rag_service import COMMISSION_SOURCE, embed_query
 from sqlalchemy.orm import Session
@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 STATUS_PENDING = "bekliyor"
 STATUS_ANSWERED = "cevaplandi"
 STATUS_CLOSED = "kapatildi"
+
+# Cevabın yayın şekli
+CHANNEL_FAQ = "sss"  # SSS'de yayımlanır; öğrenci e-posta bıraktıysa ona da bildirilir
+CHANNEL_EMAIL = "eposta"  # kişisel cevap: yalnızca öğrenciye e-postayla gider
 
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
 
@@ -103,13 +107,18 @@ def attach_email(db: Session, item: ForwardedQuestion, email: str) -> ForwardedQ
     return create_forward(db, str(item.question), email)
 
 
-def answer_email_body(question: str, answer: str) -> str:
+def answer_email_body(question: str, answer: str, published: bool = True) -> str:
+    note = (
+        "Bu cevap İME Asistanı'nın Sıkça Sorulan Sorular listesinde de yayımlanmıştır.\n\n"
+        if published
+        else ""
+    )
     return (
         "Merhaba,\n\n"
         "İME Asistanı üzerinden İME danışmanına ilettiğiniz soru cevaplandı.\n\n"
         f"Sorunuz:\n{question}\n\n"
         f"Cevap:\n{answer}\n\n"
-        "Bu cevap İME Asistanı'nın Sıkça Sorulan Sorular listesinde de yayımlanmıştır.\n\n"
+        f"{note}"
         "Bu e-posta otomatik olarak gönderilmiştir; lütfen yanıtlamayınız."
     )
 
@@ -145,6 +154,27 @@ def _clean_question(question: str, answer: str) -> str:
         return question
 
 
+def link_question_logs(db: Session, item: ForwardedQuestion, faq: FaqItem) -> int:
+    """İletilen soruyu soran kayıtları (aynı metin, henüz başlığı olmayan) danışmanın
+    SSS başlığına bağlar ve cevaplanmış sayar; Soru-Cevap Kayıtları'nda soru artık
+    "Cevaplanamadı / SSS'de değil" görünmez. Bağlanan kayıt sayısını döndürür.
+
+    Metin eşleşmesi yeterlidir: /chat ve /chat/forward aynı (bağımsız hâle getirilmiş)
+    soruyu aynı maskelemeyle kaydeder. Aynı soruyu iletmeden soranlar da bağlanır.
+    """
+    logs = (
+        db.query(QuestionLog)
+        .filter(QuestionLog.question == item.question, QuestionLog.faq_id.is_(None))
+        .all()
+    )
+    now = datetime.utcnow()
+    for log in logs:
+        log.faq_id = faq.id
+        log.is_answered = True
+        log.clustered_at = log.clustered_at or now  # gece görevi yeniden işlemesin
+    return len(logs)
+
+
 def answer_forward(db: Session, item: ForwardedQuestion, question: str, answer: str) -> FaqItem:
     """Yöneticinin cevabını kaydeder: SSS'ye "İME Komisyonu cevabı" kaynağıyla ekler,
     soruyu cevaplandı yapar ve öğrenciye bildirir.
@@ -172,13 +202,48 @@ def answer_forward(db: Session, item: ForwardedQuestion, question: str, answer: 
     db.add(faq)
     db.flush()
     item.faq_id = faq.id
+    faq.ask_count = max(1, link_question_logs(db, item, faq))
     item.status = STATUS_ANSWERED
     item.answered_at = now
+    item.answer = answer
+    item.answer_channel = CHANNEL_FAQ
     notify_student(item, answer)
     return faq
+
+
+class NoStudentEmail(Exception):
+    """Öğrenci e-posta bırakmadığı için cevap e-postayla gönderilemez."""
+
+
+def answer_by_email(item: ForwardedQuestion, answer: str) -> None:
+    """Kişisel cevabı yalnızca öğrenciye e-postayla gönderir; SSS'de yayımlanmaz,
+    bot da kullanmaz ve metni saklanmaz (yalnızca e-postayla cevaplandığı kaydedilir).
+
+    Önce gönderilir, sonra kaydedilir: e-posta gidemezse (adres yok, SMTP ayarı yok,
+    sunucu hatası) hata yükselir ve soru "bekliyor" olarak kalır; yönetici cevabın
+    öğrenciye ulaşmadığını hemen görür.
+    """
+    if not item.email:
+        raise NoStudentEmail
+    send_email(str(item.email), "İME Asistanı: sorunuz cevaplandı",
+               answer_email_body(str(item.question), answer, published=False))
+    now = datetime.utcnow()
+    item.status = STATUS_ANSWERED
+    item.answered_at = now
+    item.answer = None  # kişisel cevap saklanmaz; yalnızca öğrenciye gider
+    item.answer_channel = CHANNEL_EMAIL
+    item.email_sent_at = now
+    item.email_error = None
+    item.email = None  # yalnızca bu cevap için tutuluyordu
 
 
 def close_forward(item: ForwardedQuestion) -> None:
     """Soruyu cevaplamadan kapatır (ör. anlamsız veya tekrar eden soru)."""
     item.status = STATUS_CLOSED
     item.email = None
+
+
+def delete_forward(db: Session, item: ForwardedQuestion) -> None:
+    """İletilen soru kaydını siler. SSS'de yayımlanmış cevabı silmez: SSS başlığı
+    öğrencilerin soru kayıtlarına da bağlıdır; SSS'den kaldırmak için gizlenir."""
+    db.delete(item)

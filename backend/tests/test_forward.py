@@ -21,10 +21,25 @@ NO_ANSWER = (
 )
 
 
+class _Query:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def filter(self, *a):
+        return self
+
+    def all(self):
+        return self.rows
+
+
 class FakeSession:
-    def __init__(self, items=None):
+    def __init__(self, items=None, logs=None):
         self.items = items or {}
+        self.logs = logs or []  # answer_forward'ın bağlayacağı soru kayıtları
         self.added, self.commits = [], 0
+
+    def query(self, *a):
+        return _Query(self.logs)
 
     def get(self, _model, key):
         return self.items.get(key)
@@ -190,7 +205,8 @@ def test_forward_endpoint_rate_limit(client, monkeypatch):
 def _pending(**kw):
     base = dict(id=1, question="Yaz okulunda İME yapabilir miyim?", email="a@ornek.edu.tr",
                 status=fw.STATUS_PENDING, created_at=datetime(2026, 12, 1), answered_at=None,
-                email_sent_at=None, email_error=None, faq_id=None, faq_item=None)
+                email_sent_at=None, email_error=None, faq_id=None, faq_item=None,
+                answer=None, answer_channel=None)
     return SimpleNamespace(**{**base, **kw})
 
 
@@ -208,6 +224,17 @@ def test_answer_forward_publishes_faq_and_emails_student(monkeypatch):
     assert item.status == fw.STATUS_ANSWERED and item.faq_id == faq.id
     assert sent[0][0] == "a@ornek.edu.tr" and "Hayır, yapılamaz." in sent[0][2]
     assert item.email is None and item.email_sent_at is not None  # adres gönderimden sonra silinir
+
+
+def test_answer_forward_links_student_question_logs(monkeypatch):
+    monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
+    monkeypatch.setattr(fw, "send_email", lambda *a: None)
+    logs = [SimpleNamespace(id=i, faq_id=None, is_answered=False, clustered_at=None) for i in (11, 12)]
+    item = _pending(email=None)
+    faq = fw.answer_forward(FakeSession(logs=logs), item, "Yaz okulunda İME yapılabilir mi?", "Hayır.")
+    # Soru-Cevap Kayıtları'nda artık cevaplanmış ve SSS başlığına bağlı görünür
+    assert all(l.faq_id == faq.id and l.is_answered and l.clustered_at for l in logs)
+    assert faq.ask_count == 2
 
 
 def test_answer_forward_cleans_unedited_student_question(monkeypatch):
@@ -285,3 +312,72 @@ def test_admin_answer_and_close_endpoints(client, monkeypatch):
 def test_admin_forwarded_rejects_unknown_status(client):
     r = client.get("/admin/api/forwarded?status=hepsi", headers={"Authorization": "Bearer anahtar"})
     assert r.status_code == 422
+
+
+# ------------------------------------------------ e-postayla (kişisel) cevap
+
+
+def test_answer_by_email_sends_only_to_student(monkeypatch):
+    sent = []
+    monkeypatch.setattr(fw, "send_email", lambda to, subject, body: sent.append((to, body)))
+    item = _pending()
+    fw.answer_by_email(item, "Yarın 14.00'te odama gelebilirsiniz.")
+    assert sent[0][0] == "a@ornek.edu.tr" and "Yarın 14.00" in sent[0][1]
+    assert "Sıkça Sorulan Sorular" not in sent[0][1]  # SSS'de yayımlanmadı
+    assert (item.status, item.answer_channel, item.faq_id) == (fw.STATUS_ANSWERED, "eposta", None)
+    assert item.answer is None  # kişisel cevap saklanmaz
+    assert item.email is None and item.email_sent_at is not None
+
+
+def test_answer_by_email_requires_address_and_working_mail(monkeypatch):
+    monkeypatch.setattr(fw, "send_email", lambda *a: pytest.fail("gönderilmemeli"))
+    item = _pending(email=None)
+    with pytest.raises(fw.NoStudentEmail):
+        fw.answer_by_email(item, "Cevap.")
+    assert item.status == fw.STATUS_PENDING
+
+    def broken(*a):
+        raise ConnectionError("sunucu yok")
+
+    monkeypatch.setattr(fw, "send_email", broken)
+    item = _pending()
+    with pytest.raises(ConnectionError):
+        fw.answer_by_email(item, "Cevap.")
+    # Gönderilemedi: cevap kaydedilmez, soru beklemede kalır, adres silinmez
+    assert item.status == fw.STATUS_PENDING and item.answer is None and item.email == "a@ornek.edu.tr"
+
+
+def test_admin_answer_by_email_endpoint(client, monkeypatch):
+    h = {"Authorization": "Bearer anahtar"}
+    client.db.items = {1: _pending(id=1, email=None, answer=None, answer_channel=None),
+                       2: _pending(id=2, answer=None, answer_channel=None),
+                       3: _pending(id=3, answer=None, answer_channel=None)}
+    monkeypatch.setattr(admin, "answer_forward", lambda *a: pytest.fail("SSS'ye eklenmemeli"))
+    body = {"answer": "Kişisel cevap.", "channel": "eposta"}
+
+    r = client.post("/admin/api/forwarded/1/answer", json=body, headers=h)
+    assert r.status_code == 409 and "e-posta adresi bırakmadı" in r.json()["detail"]
+
+    def not_configured(*a):
+        raise EmailNotConfigured("yok")
+
+    monkeypatch.setattr(fw, "send_email", not_configured)
+    assert client.post("/admin/api/forwarded/2/answer", json=body, headers=h).status_code == 503
+    assert client.db.items[2].status == fw.STATUS_PENDING and client.db.commits == 0
+
+    monkeypatch.setattr(fw, "send_email", lambda *a: None)
+    r = client.post("/admin/api/forwarded/3/answer", json=body, headers=h)
+    assert r.status_code == 200 and r.json()["answer_channel"] == "eposta" and r.json()["faq"] is None
+    # SSS seçeneğinde soru metni zorunlu
+    r = client.post("/admin/api/forwarded/2/answer", json={"answer": "C", "channel": "sss"}, headers=h)
+    assert r.status_code == 422
+
+
+def test_admin_delete_forwarded(client):
+    h = {"Authorization": "Bearer anahtar"}
+    deleted = []
+    client.db.items = {4: _pending(id=4)}
+    client.db.delete = deleted.append
+    assert client.delete("/admin/api/forwarded/9", headers=h).status_code == 404
+    r = client.delete("/admin/api/forwarded/4", headers=h)
+    assert r.status_code == 200 and deleted == [client.db.items[4]] and client.db.commits == 1

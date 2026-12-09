@@ -438,3 +438,22 @@
   contains: [["bütünleme", "bütte", "büte"]]
   sources: ["13.06.2026 tarihli"]
   not_contains: ["1778843008243", "docs.google.com"]  # alakasız şablon bağlantısı yok
+
+# ------------------------------------------------- Yer ve çalışma biçimi
+- id: yer-uzaktan-kisa
+  question: uzaktan ime yapabilir miyim
+  unanswerable: true
+
+- id: yer-uzaktan-uzun-hikaye
+  question: iş yerini bulmuştum yüzyüze. sonra maaş az verdikleri için ve konaklamadan dolayı uzaktan çalışmayı teklif ettim onlar da dün dönüş yaptılar ve uzaktan çalışmayı kabul ettiler. yapabilir miyim
+  unanswerable: true
+
+- id: yer-balikesir-disi
+  question: balıkesir dışında ime yapabilir miyim
+  contains: ["BİMEK"]
+  not_contains: ["yurt dışı"]
+  sources: ["Madde 11(1)-f"]
+
+- id: yer-balikesir-disi-imesiz
+  question: balıkesir dışında yapabilir miyim
+  not_contains: ["kapsamında değildir", "yurt dışı"]

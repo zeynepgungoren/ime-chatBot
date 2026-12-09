@@ -103,3 +103,31 @@ def test_find_matching_templates_only_when_template_is_requested():
     assert names("Final raporu şablonu nerede?") == ["Örnek Final Raporu Şablonu"]
     assert names("Poster için örnek var mı?") == ["Örnek Final Poster Şablonu"]
     assert names("Hangi firmalarda İME yapabilirim?") == ["Mühendislik Fakültesi Anlaşmalı Kuruluşlar"]
+
+
+def test_commission_answers_only_for_the_same_question(monkeypatch):
+    from types import SimpleNamespace
+
+    import app.services.faq_service as fs
+    import app.services.rag_service as rs
+
+    abroad = SimpleNamespace(question="İME yurt dışında yapılabilir mi?", answer="Hayır.")
+    salary = SimpleNamespace(question="İME ücretini okul mu öder?", answer="Hayır.")
+    monkeypatch.setattr(rs, "_commission_candidates", lambda db, vec: [abroad, salary])
+    asked = []
+
+    def judge(question, candidates):
+        asked.append((question, candidates))
+        return [0] if question.startswith("Yurt dışında") else []
+
+    monkeypatch.setattr(fs, "find_same_questions", judge)
+    # "Balıkesir dışında" yurt dışı değildir: benzer bulunsa da bağlama girmez
+    assert rs.find_commission_answers(None, [0.0], "Balıkesir dışında İME yapabilir miyim?") == []
+    assert rs.find_commission_answers(None, [0.0], "Yurt dışında İME yapabilir miyim?") == [abroad]
+    assert asked[0][1] == ["İME yurt dışında yapılabilir mi?", "İME ücretini okul mu öder?"]
+
+    def down(*a):
+        raise RuntimeError("Groq yok")
+
+    monkeypatch.setattr(fs, "find_same_questions", down)  # karar verilemezse kullanılmaz
+    assert rs.find_commission_answers(None, [0.0], "Yurt dışında İME yapabilir miyim?") == []

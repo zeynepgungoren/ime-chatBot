@@ -175,3 +175,65 @@ def test_mask_personal_data_keeps_links():
     # Belge adresindeki uzun sayı kişisel veri değildir; gizlenirse bağlantı bozulur
     text = "PDF: https://x.edu.tr/uploads/1765445344295.pdf ve öğrenci no 201813709012"
     assert mask_personal_data(text) == "PDF: https://x.edu.tr/uploads/1765445344295.pdf ve öğrenci no [gizlendi]"
+
+
+class _CountQuery:
+    def __init__(self, n):
+        self.n = n
+
+    def filter(self, *a):
+        return self
+
+    def count(self):
+        return self.n
+
+
+class _DeleteSession:
+    def __init__(self, remaining):
+        self.remaining, self.deleted = remaining, []
+
+    def delete(self, obj):
+        self.deleted.append(obj)
+
+    def flush(self):
+        pass
+
+    def query(self, *a):
+        return _CountQuery(self.remaining)
+
+
+def test_delete_question_log_removes_title_made_from_it():
+    from types import SimpleNamespace
+
+    from app.services.faq_service import delete_question_log
+
+    def make(question="ben ahmet kontenjan kaç", manual=False):
+        item = SimpleNamespace(id=7, question=question, is_manual=manual, ask_count=3)
+        return SimpleNamespace(id=1, question="ben ahmet kontenjan kaç", faq_item=item), item
+
+    # Başlık bu kaydın metniyle açılmış ve başka soru yok: kişisel veri taşıyabilir, silinir
+    log, item = make()
+    db = _DeleteSession(remaining=0)
+    assert delete_question_log(db, log) is None and db.deleted == [log, item]
+
+    # Temiz başlık, başka sorular bağlı: kalır, sayı güncellenir
+    log, item = make(question="Bilgisayar Mühendisliği için İME kontenjanı kaç kişidir?")
+    db = _DeleteSession(remaining=2)
+    assert delete_question_log(db, log) is item and item.ask_count == 2 and db.deleted == [log]
+
+    # Yönetici cevabı olan başlık korunur
+    log, item = make(manual=True)
+    db = _DeleteSession(remaining=0)
+    assert delete_question_log(db, log) is item and item.ask_count == 1
+
+
+def test_set_question_recategorizes(monkeypatch):
+    from types import SimpleNamespace
+
+    import app.services.faq_service as fs
+
+    monkeypatch.setattr(fs, "embed_query", lambda q: [0.5])
+    item = SimpleNamespace(question="x", question_embedding=None, category="Genel Bilgiler", updated_at=None)
+    fs.set_question(item, "İME sigortasını kim öder?")
+    assert (item.question, item.question_embedding, item.category) == (
+        "İME sigortasını kim öder?", [0.5], "Sigorta ve Ücret")

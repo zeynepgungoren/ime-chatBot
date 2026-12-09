@@ -119,6 +119,9 @@ class ForwardedQuestion(Base):
     answered_at = Column(DateTime, nullable=True)
     email_sent_at = Column(DateTime, nullable=True)
     email_error = Column(Text, nullable=True)  # Son gönderim denemesinin hatası
+    answer = Column(Text, nullable=True)  # Yöneticinin cevabı
+    # 'sss': SSS'de yayımlandı (bot da kullanır); 'eposta': yalnızca öğrenciye gönderildi
+    answer_channel = Column(String(10), nullable=True)
 
     faq_item = relationship("FaqItem")
 
