@@ -1,6 +1,12 @@
+"""Tabloları oluşturur ve sonradan eklenen sütunları ekler (tekrar çalıştırılabilir).
+
+Kullanım (backend klasöründen):  python -m app.scripts.init_db
+"""
+
+from sqlalchemy import text
+
 from app.core.database import Base, engine
 from app.models import document  # noqa: F401  # Modellerin Base'e kaydolması için gerekli
-from sqlalchemy import text
 
 
 def create_tables():
@@ -37,6 +43,8 @@ def create_tables():
         conn.execute(
             text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS published_at DATE")
         )
+        # Hiç doldurulmayan eski sütun
+        conn.execute(text("ALTER TABLE document_chunks DROP COLUMN IF EXISTS topic"))
         conn.execute(
             text(
                 "ALTER TABLE forwarded_questions "

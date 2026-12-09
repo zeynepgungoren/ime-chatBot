@@ -21,18 +21,18 @@ import logging
 import re
 from datetime import datetime
 
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
 from app.core.database import SessionLocal
+from app.core.text import tr_lower
 from app.models.document import Document, FaqItem, QuestionLog, Template
+from app.services.llm import complete, embed_query
+from app.services.question_matching import find_same_questions
 from app.services.rag_service import (
     DUYURULAR_URL,
     answer_question,
-    embed_query,
-    get_groq_client,
-    get_groq_model,
-    tr_lower,
 )
-from sqlalchemy import func
-from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -46,25 +46,6 @@ _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PHONE_RE = re.compile(r"(?:\+?90[\s-]?)?\(?0?5\d{2}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}")
 _LONG_NUMBER_RE = re.compile(r"\b\d{7,}\b")  # öğrenci no, TC kimlik no vb.
 _URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
-
-SAME_QUESTION_PROMPT = """Sana bir YENİ SORU ve numaralı ADAY SORULAR verilecek.
-Hangi adayların yeni soruyla AYNI bilgiyi istediğine karar ver.
-- Farklı yazılmış ama aynı cevabı gerektiren sorular AYNIDIR. Selamlaşma, öğrenci
-  numarası, sınıf gibi kişisel ekler soruyu farklı yapmaz; "İME" kelimesinin
-  yazılıp yazılmaması da farklı yapmaz (bütün sorular İME hakkındadır).
-  (örn. "Başvuru formunu en geç ne zaman teslim etmeliyim?" ile "İME başvuru formu
-  son teslim tarihi ne zaman?" AYNIDIR; "AGNO kaç olmalı?" ile "Not ortalamam en az
-  kaç olmalı?" AYNIDIR).
-- Farklı bölüm, farklı süreç adımı (başvuru, itiraz, ilan, başlangıç, bitiş gibi),
-  farklı belge veya farklı koşul soran sorular FARKLIDIR
-  (örn. "Bilgisayar Müh. kontenjanı" ile "Makine Müh. kontenjanı" FARKLIDIR;
-  "İME ne zaman başlıyor" ile "İME ne zaman bitiyor" FARKLIDIR).
-- Farklı yer veya farklı çalışma biçimi soran sorular FARKLIDIR: "Balıkesir dışında"
-  veya "başka şehirde" yurt içinde başka bir şehir demektir, "yurt dışında" değildir
-  (örn. "Balıkesir dışında İME yapabilir miyim?" ile "İME yurt dışında yapılabilir mi?"
-  FARKLIDIR; "uzaktan İME yapabilir miyim?" ile "İstanbul'da İME yapabilir miyim?" FARKLIDIR).
-Yalnızca aynı olan adayların numaralarını virgülle yaz (örn. "2" veya "1,3").
-Hiçbiri aynı değilse yalnızca "YOK" yaz."""
 
 CANONICAL_QUESTION_PROMPT = """Bir öğrencinin İME (İşletmede Mesleki Eğitim) hakkındaki sorusunu,
 herkese açık "Sıkça Sorulan Sorular" listesinde gösterilecek bir soruya dönüştür.
@@ -165,32 +146,6 @@ def categorize(question: str) -> str:
     return CATEGORY_GENERAL
 
 
-def _chat(system_prompt: str, user_content: str) -> str:
-    completion = get_groq_client().chat.completions.create(
-        model=get_groq_model(),
-        temperature=0,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_content},
-        ],
-    )
-    return (completion.choices[0].message.content or "").strip()
-
-
-def find_same_questions(question: str, candidates: list[str]) -> list[int]:
-    """Adaylardan yeni soruyla aynı olanların indekslerini tek çağrıda bulur."""
-    if not candidates:
-        return []
-    numbered = "\n".join(f"{i}. {c}" for i, c in enumerate(candidates, start=1))
-    verdict = _chat(SAME_QUESTION_PROMPT, f"YENİ SORU: {question}\n\nADAY SORULAR:\n{numbered}")
-    picked = {int(n) for n in re.findall(r"\d+", verdict)}
-    return [i - 1 for i in sorted(picked) if 1 <= i <= len(candidates)]
-
-
-def are_same_question(q1: str, q2: str) -> bool:
-    return find_same_questions(q1, [q2]) == [0]
-
-
 def canonicalize_question(question: str, answer: str | None = None) -> str:
     """SSS'de gösterilecek temiz, genel soru metnini üretir.
 
@@ -198,7 +153,7 @@ def canonicalize_question(question: str, answer: str | None = None) -> str:
     görmeden konuyu tahmin edip değiştirebiliyor; cevap konuyu sabitler.
     """
     content = f"SORU: {question}\n\nCEVAP: {answer}" if answer else question
-    canonical = _chat(CANONICAL_QUESTION_PROMPT, content).strip().strip('"“”')
+    canonical = complete(CANONICAL_QUESTION_PROMPT, content).strip('"“”')
     # Model kişisel veriyi kaçırırsa diye bir kez daha maskele
     return mask_personal_data(canonical) or question
 

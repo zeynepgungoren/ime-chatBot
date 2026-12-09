@@ -1,6 +1,6 @@
 """Yönerge parçalama testleri (ağ ve veritabanı gerektirmez)."""
 
-from app.scripts.ingest import chunk_yonerge_text
+from app.services.ingest.yonerge import chunk_yonerge_text
 
 FILLER = "Bu bent uzunluk eşiğini aşmak için yazılmış açıklama metnidir. " * 4
 

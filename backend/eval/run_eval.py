@@ -19,12 +19,9 @@ from pathlib import Path
 
 import groq
 import yaml
-from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
-
-from app.core.database import SessionLocal  # noqa: E402
-from app.services.rag_service import answer_question, condense_question  # noqa: E402
+from app.core.database import SessionLocal
+from app.services.rag_service import answer_question, condense_question
 
 QUESTIONS_FILE = Path(__file__).with_name("questions.yaml")
 NO_ANSWER_MARKER = "hüküm bulunmamaktadır"

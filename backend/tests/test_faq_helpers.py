@@ -3,12 +3,12 @@
 from types import SimpleNamespace
 
 from app.services.faq_service import (
-    normalize_question,
     CATEGORIES,
     categorize,
     is_publishable,
     is_stale,
     mask_personal_data,
+    normalize_question,
 )
 
 

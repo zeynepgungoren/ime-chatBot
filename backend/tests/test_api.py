@@ -5,7 +5,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import app.api.routes.chat as chat
 import app.main as main
+from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 
 ANSWER = {"answer": "AGNO en az 2.5 olmalıdır. (İME Uygulama Yönergesi, Madde 11(2)-c)",
@@ -15,16 +17,16 @@ ANSWER = {"answer": "AGNO en az 2.5 olmalıdır. (İME Uygulama Yönergesi, Madd
 @pytest.fixture
 def client(monkeypatch):
     logged = []
-    monkeypatch.setattr(main, "embed_query", lambda q: [0.0] * 1024)
-    monkeypatch.setattr(main, "generate_chat_response", lambda db, q, query_vec=None, **kw: dict(ANSWER))
-    monkeypatch.setattr(main, "log_question", lambda *args, **kw: logged.append(args))
+    monkeypatch.setattr(chat, "embed_query", lambda q: [0.0] * 1024)
+    monkeypatch.setattr(chat, "generate_chat_response", lambda db, q, query_vec=None, **kw: dict(ANSWER))
+    monkeypatch.setattr(chat, "log_question", lambda *args, **kw: logged.append(args))
     # Gerçek fonksiyon geçmiş yoksa dil modelini çağırmaz; geçmiş varsa testler taklit eder
-    monkeypatch.setattr(main, "condense_question",
+    monkeypatch.setattr(chat, "condense_question",
                         lambda q, h: q if not h else "Makine Mühendisliği için İME kontenjanı kaç?")
-    monkeypatch.setattr(main, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
+    monkeypatch.setattr(chat, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
     suggested_for = []  # suggest_faq'a gelen vektörler; varsayılan: öneri yok
-    monkeypatch.setattr(main, "suggest_faq", lambda db, vec: suggested_for.append(vec) or [])
-    main.app.dependency_overrides[main.get_db] = lambda: None
+    monkeypatch.setattr(chat, "suggest_faq", lambda db, vec: suggested_for.append(vec) or [])
+    main.app.dependency_overrides[get_db] = lambda: None
     c = TestClient(main.app)  # 'with' yok: gece zamanlayıcısı başlamaz
     c.logged = logged
     c.suggested_for = suggested_for
@@ -54,7 +56,7 @@ def test_chat_rejects_whitespace_only(client):
 
 
 def test_chat_rate_limit(client, monkeypatch):
-    monkeypatch.setattr(main, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 2)]))
+    monkeypatch.setattr(chat, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 2)]))
     codes = [client.post("/chat", json={"question": "soru"}).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
 
@@ -63,7 +65,7 @@ def test_groq_rate_limit_returns_503_with_message(client, monkeypatch):
     def boom(*a, **kw):
         raise _groq_error(groq.RateLimitError, 429)
 
-    monkeypatch.setattr(main, "generate_chat_response", boom)
+    monkeypatch.setattr(chat, "generate_chat_response", boom)
     r = client.post("/chat", json={"question": "soru"})
     assert r.status_code == 503
     assert "yoğun" in r.json()["detail"]
@@ -74,7 +76,7 @@ def test_groq_auth_error_returns_503(client, monkeypatch):
     def boom(*a, **kw):
         raise _groq_error(groq.AuthenticationError, 401)
 
-    monkeypatch.setattr(main, "generate_chat_response", boom)
+    monkeypatch.setattr(chat, "generate_chat_response", boom)
     assert client.post("/chat", json={"question": "soru"}).status_code == 503
 
 
@@ -93,7 +95,7 @@ def test_no_cors_for_foreign_origin_by_default(client):
 
 def test_follow_up_question_is_condensed_before_search_and_logging(client, monkeypatch):
     searched = []
-    monkeypatch.setattr(main, "embed_query", lambda q: searched.append(q) or [0.0] * 1024)
+    monkeypatch.setattr(chat, "embed_query", lambda q: searched.append(q) or [0.0] * 1024)
     history = [{"question": "Bilgisayar Mühendisliği için İME kontenjanı kaç?",
                 "answer": "Normal öğretimde 40 kişidir."}]
     r = client.post("/chat", json={"question": "Peki Makine'de?", "history": history})
@@ -105,7 +107,7 @@ def test_follow_up_question_is_condensed_before_search_and_logging(client, monke
 
 def test_question_without_history_is_not_rewritten(client, monkeypatch):
     searched = []
-    monkeypatch.setattr(main, "embed_query", lambda q: searched.append(q) or [0.0] * 1024)
+    monkeypatch.setattr(chat, "embed_query", lambda q: searched.append(q) or [0.0] * 1024)
     client.post("/chat", json={"question": "AGNO kaç olmalı?"})
     assert searched == ["AGNO kaç olmalı?"]
 
@@ -118,10 +120,10 @@ def test_history_is_limited(client):
 def test_condense_question_skips_llm_without_history(monkeypatch):
     from app.services import rag_service
 
-    def no_llm():
+    def no_llm(*a, **kw):
         raise AssertionError("geçmiş yokken dil modeli çağrılmamalı")
 
-    monkeypatch.setattr(rag_service, "get_groq_client", no_llm)
+    monkeypatch.setattr(rag_service, "complete", no_llm)
     assert rag_service.condense_question("AGNO kaç?", []) == "AGNO kaç?"
 
 
@@ -148,8 +150,8 @@ def test_groq_failure_suggests_similar_faq(client, monkeypatch):
     def boom(*a, **kw):
         raise _groq_error(groq.RateLimitError, 429)
 
-    monkeypatch.setattr(main, "generate_chat_response", boom)
-    monkeypatch.setattr(main, "suggest_faq", lambda db, vec: [SUGGESTION])
+    monkeypatch.setattr(chat, "generate_chat_response", boom)
+    monkeypatch.setattr(chat, "suggest_faq", lambda db, vec: [SUGGESTION])
     r = client.post("/chat", json={"question": "başvuru ne zaman"})
     assert r.status_code == 503  # cevap verilmedi; öneriler cevap yerine geçmez
     body = r.json()
@@ -162,7 +164,7 @@ def test_groq_connection_error_also_suggests(client, monkeypatch):
     def boom(*a, **kw):
         raise groq.APIConnectionError(request=httpx.Request("POST", "https://api.groq.com"))
 
-    monkeypatch.setattr(main, "generate_chat_response", boom)
+    monkeypatch.setattr(chat, "generate_chat_response", boom)
     r = client.post("/chat", json={"question": "soru"})
     assert r.status_code == 503
     assert r.json()["suggestions"] == []
@@ -176,8 +178,8 @@ def test_follow_up_failing_to_condense_searches_last_question(client, monkeypatc
     def condense_fails(q, h):
         raise _groq_error(groq.RateLimitError, 429)
 
-    monkeypatch.setattr(main, "condense_question", condense_fails)
-    monkeypatch.setattr(main, "embed_query", lambda q: embedded.append(q) or [0.0] * 1024)
+    monkeypatch.setattr(chat, "condense_question", condense_fails)
+    monkeypatch.setattr(chat, "embed_query", lambda q: embedded.append(q) or [0.0] * 1024)
     history = [{"question": "Bilgisayar Müh. kontenjanı kaç?", "answer": "40"}]
     r = client.post("/chat", json={"question": "Peki Makine'de?", "history": history})
     assert r.status_code == 503
@@ -190,7 +192,7 @@ def test_database_outage_returns_friendly_503(client, monkeypatch):
     def db_down(*a, **kw):
         raise OperationalError("SELECT 1", {}, Exception("connection refused"))
 
-    monkeypatch.setattr(main, "generate_chat_response", db_down)
+    monkeypatch.setattr(chat, "generate_chat_response", db_down)
     r = client.post("/chat", json={"question": "soru"})
     assert r.status_code == 503
     assert r.json() == {"detail": "Sistem şu anda kullanılamıyor. Lütfen birkaç dakika sonra tekrar deneyin."}
@@ -208,7 +210,7 @@ def test_chat_rejects_second_question_while_first_is_answered(client, monkeypatc
         inner["detail"] = same.json()["detail"]
         return dict(ANSWER)
 
-    monkeypatch.setattr(main, "generate_chat_response", answer)
+    monkeypatch.setattr(chat, "generate_chat_response", answer)
     first = client.post("/chat", json={"question": "birinci"}, headers={"X-Client-Id": "a"})
     assert first.status_code == 200
     assert inner["codes"][0] == 409 and "hâlâ cevaplanıyor" in inner["detail"]
@@ -217,10 +219,10 @@ def test_chat_rejects_second_question_while_first_is_answered(client, monkeypatc
     def boom(db, q, query_vec=None, **kw):
         raise RuntimeError("beklenmeyen")
 
-    monkeypatch.setattr(main, "generate_chat_response", boom)
+    monkeypatch.setattr(chat, "generate_chat_response", boom)
     with pytest.raises(RuntimeError):
         client.post("/chat", json={"question": "soru"}, headers={"X-Client-Id": "a"})
-    monkeypatch.setattr(main, "generate_chat_response", lambda db, q, query_vec=None, **kw: dict(ANSWER))
+    monkeypatch.setattr(chat, "generate_chat_response", lambda db, q, query_vec=None, **kw: dict(ANSWER))
     assert client.post("/chat", json={"question": "soru"}, headers={"X-Client-Id": "a"}).status_code == 200
 
 
@@ -231,6 +233,6 @@ def test_chat_owner_key_falls_back_to_ip():
         return Request({"type": "http", "headers": [(k.encode(), v.encode()) for k, v in headers],
                         "client": ("10.0.0.1", 1234)})
 
-    assert main.chat_owner_key(req([("x-client-id", "abc")])) == "id:abc"
-    assert main.chat_owner_key(req([])) == "ip:10.0.0.1"
-    assert main.chat_owner_key(req([("x-client-id", "x" * 65)])) == "ip:10.0.0.1"
+    assert chat.chat_owner_key(req([("x-client-id", "abc")])) == "id:abc"
+    assert chat.chat_owner_key(req([])) == "ip:10.0.0.1"
+    assert chat.chat_owner_key(req([("x-client-id", "x" * 65)])) == "ip:10.0.0.1"

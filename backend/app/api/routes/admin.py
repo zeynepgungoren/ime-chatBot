@@ -1,0 +1,368 @@
+"""Yönetici API'si: soru analizi, soru üzerinden SSS düzenleme, danışmana iletilen
+soruların cevaplanması ve gece görevi.
+
+Erişim .env'deki ADMIN_TOKEN ile korunur ("Authorization: Bearer <token>").
+ADMIN_TOKEN tanımlı değilse yönetici uçları tamamen kapalıdır (404).
+"""
+
+import json
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from app.api.deps import DbSession, require_admin
+from app.api.schemas import FaqUpdate, ForwardAnswer
+from app.core.mailer import EmailNotConfigured
+from app.models.document import FaqItem, ForwardedQuestion, NightlyRun, QuestionLog
+from app.services import report_service
+from app.services.faq_service import (
+    SOURCE_SEPARATOR,
+    current_state,
+    delete_question_log,
+    faq_for_log,
+    is_stale,
+    restore_bot_answer,
+    set_manual_answer,
+    set_question,
+)
+from app.services.forward_service import (
+    CHANNEL_FAQ,
+    STATUS_ANSWERED,
+    STATUS_CLOSED,
+    STATUS_PENDING,
+    NoStudentEmail,
+    answer_by_email,
+    answer_forward,
+    close_forward,
+    delete_forward,
+    notify_student,
+)
+from app.services.nightly_service import is_nightly_running, run_in_background
+
+router = APIRouter(prefix="/admin/api", dependencies=[Depends(require_admin)], tags=["yönetici"])
+
+FORWARD_STATUSES = {STATUS_PENDING, STATUS_ANSWERED, STATUS_CLOSED}
+
+
+# ------------------------------------------------------------ yanıt biçimleri
+
+
+def _run_dict(run: NightlyRun | None) -> dict | None:
+    if run is None:
+        return None
+    return {
+        "id": run.id,
+        "trigger": run.trigger,
+        "started_at": run.started_at,
+        "finished_at": run.finished_at,
+        "has_error": run.has_error,
+        "report": json.loads(run.report) if run.report else None,
+    }
+
+
+def _faq_dict(f: FaqItem, stale: bool) -> dict:
+    return {
+        "id": f.id,
+        "category": f.category,
+        "question": f.question,
+        "answer": f.answer,
+        "sources": str(f.reference_article).split(SOURCE_SEPARATOR) if f.reference_article else [],
+        "ask_count": f.ask_count,
+        "is_approved": f.is_approved,
+        "is_manual": bool(f.is_manual),
+        "is_stale": stale and not f.is_manual,  # gece görevi yenileyene kadar gizli
+        "needs_review": stale and bool(f.is_manual),  # belge değişti, yönetici bakmalı
+        "edited_at": f.edited_at,
+        "updated_at": f.updated_at,
+        "last_asked_at": f.last_asked_at,
+    }
+
+
+def _faq_response(db: Session, item: FaqItem) -> dict:
+    active_doc_ids, template_paths = current_state(db)
+    return _faq_dict(item, is_stale(item, active_doc_ids, template_paths))
+
+
+def _forward_dict(f: ForwardedQuestion) -> dict:
+    faq = f.faq_item
+    return {
+        "id": f.id,
+        "question": f.question,
+        "email": f.email,
+        "status": f.status,
+        "created_at": f.created_at,
+        "answered_at": f.answered_at,
+        "email_sent_at": f.email_sent_at,
+        "email_error": f.email_error,
+        "answer": f.answer,
+        "answer_channel": f.answer_channel,
+        "faq": {"id": faq.id, "question": faq.question, "answer": faq.answer} if faq else None,
+    }
+
+
+# ------------------------------------------------------------------ özet
+
+
+@router.get("/summary")
+def summary(db: DbSession, days: int = Query(14, ge=1, le=90)):
+    """Genel sayılar ve son günlerin günlük soru dağılımı."""
+    data = report_service.summary(db, days)
+    data["last_nightly_run"] = _run_dict(data["last_nightly_run"])
+    data["nightly_running"] = is_nightly_running()
+    return data
+
+
+# --------------------------------------------------- soru-cevap kayıtları
+
+
+@router.get("/questions")
+def questions(
+    db: DbSession,
+    days: int = Query(30, ge=1, le=3650),
+    status: str = Query("all", pattern="^(all|answered|unanswered)$"),
+    faq: str = Query("all", pattern="^(all|listed|hidden|none)$"),
+    search: str = Query("", max_length=200),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Sorulan sorular ve botun verdiği cevaplar (en yeni üstte), denetim için.
+
+    Kayıtlar değiştirilmez: botun o gün ne söylediğinin kaydıdır. Yanlış bir
+    cevap, sorunun bağlı olduğu SSS başlığında düzeltilir (faq_id); her kayıtla
+    birlikte o başlığın durumu ve (cevaplanamadıysa) danışmana iletilme durumu döner.
+    """
+    total, logs = report_service.find_question_logs(
+        db, days=days, status=status, faq=faq, search=search, limit=limit, offset=offset
+    )
+    faqs = report_service.faqs_by_id(db, {log.faq_id for log in logs if log.faq_id is not None})
+    forwards = report_service.forwards_by_question(
+        db, {str(log.question) for log in logs if not log.is_answered}
+    )
+    active_doc_ids, template_paths = current_state(db)
+
+    def faq_info(faq_id: int | None) -> dict | None:
+        f = faqs.get(faq_id) if faq_id is not None else None
+        if f is None:
+            return None
+        return _faq_dict(f, is_stale(f, active_doc_ids, template_paths))
+
+    def forward_info(log: QuestionLog) -> dict | None:
+        fw = forwards.get(str(log.question))
+        return {"status": fw.status, "answer_channel": fw.answer_channel} if fw else None
+
+    return {
+        "total": total,
+        "items": [
+            {
+                "id": log.id,
+                "question": log.question,
+                "answer": log.answer,
+                "sources": str(log.sources).split(SOURCE_SEPARATOR) if log.sources else [],
+                "is_answered": log.is_answered,
+                "created_at": log.created_at,
+                "faq": faq_info(log.faq_id),
+                "forward": forward_info(log),
+            }
+            for log in logs
+        ],
+    }
+
+
+def _clean_text(value: str | None, label: str) -> str | None:
+    if value is None:
+        return None
+    if not value.strip():
+        raise HTTPException(status_code=422, detail=f"{label} boş olamaz.")
+    return value.strip()
+
+
+def _apply_faq_update(db: Session, item: FaqItem, payload: FaqUpdate, created: bool = False) -> None:
+    answer = _clean_text(payload.answer, "Cevap")
+    question = _clean_text(payload.question, "Soru")
+    if question is not None:
+        set_question(item, question)
+    if answer is not None:
+        set_manual_answer(db, item, answer)
+        if created and payload.is_approved is None:
+            item.is_approved = True  # Yöneticinin cevabı yazıldı: yayınlanabilir
+    if payload.is_approved is not None:
+        item.is_approved = payload.is_approved
+
+
+def _get_log(db: Session, log_id: int) -> QuestionLog:
+    log = db.get(QuestionLog, log_id)
+    if log is None:
+        raise HTTPException(status_code=404, detail="Soru kaydı bulunamadı.")
+    return log
+
+
+@router.post("/questions/{log_id}/faq")
+def update_question_faq(log_id: int, payload: FaqUpdate, db: DbSession):
+    """Sorunun SSS başlığını düzenler veya gizler/gösterir.
+
+    Soru henüz bir başlığa bağlı değilse önce bu sorudan bir başlık açılır
+    (neredeyse aynı soru zaten başlıksa ona bağlanır). Böylece yönetici her
+    soruyu, gece görevini beklemeden düzeltebilir veya gizleyebilir.
+    """
+    log = _get_log(db, log_id)
+    _clean_text(payload.answer, "Cevap")  # boş metinle başlık açılmasın
+    _clean_text(payload.question, "Soru")
+    created = log.faq_id is None
+    item = faq_for_log(db, log)
+    _apply_faq_update(db, item, payload, created)
+    db.commit()
+    return _faq_response(db, item)
+
+
+@router.delete("/questions/{log_id}")
+def delete_question(log_id: int, db: DbSession):
+    """Soru kaydını kalıcı olarak siler (isim gibi kişisel veri içeren kayıtlar için).
+    Kalan SSS başlığını döndürür (yoksa faq: null)."""
+    item = delete_question_log(db, _get_log(db, log_id))
+    db.commit()
+    return {"faq": _faq_response(db, item) if item is not None else None}
+
+
+# ------------------------------------------------------------------- SSS
+
+
+def _get_faq(db: Session, faq_id: int) -> FaqItem:
+    item = db.get(FaqItem, faq_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="SSS başlığı bulunamadı.")
+    return item
+
+
+@router.patch("/faq/{faq_id}")
+def update_faq(faq_id: int, payload: FaqUpdate, db: DbSession):
+    """SSS başlığını gizler/gösterir; sorusunu veya cevabını (yönetici cevabı) değiştirir."""
+    item = _get_faq(db, faq_id)
+    _apply_faq_update(db, item, payload)
+    db.commit()
+    return _faq_response(db, item)
+
+
+@router.post("/faq/{faq_id}/restore-bot-answer")
+def restore_faq_bot_answer(faq_id: int, db: DbSession):
+    """Yöneticinin cevabını kaldırır, cevabı güncel belgelerden yeniden üretir."""
+    item = _get_faq(db, faq_id)
+    if not item.is_manual:
+        raise HTTPException(status_code=409, detail="Bu başlığın cevabı zaten botun cevabı.")
+    if not restore_bot_answer(db, item):
+        raise HTTPException(
+            status_code=422,
+            detail="Bot güncel belgelerle bu soruya cevap üretemedi; yönetici cevabı korundu.",
+        )
+    db.commit()
+    return _faq_response(db, item)
+
+
+# ---------------------------------------------- danışmana iletilen sorular
+
+
+def _get_forward(db: Session, forward_id: int) -> ForwardedQuestion:
+    item = db.get(ForwardedQuestion, forward_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="İletilen soru bulunamadı.")
+    return item
+
+
+def _require_pending(item: ForwardedQuestion) -> None:
+    if item.status != STATUS_PENDING:
+        raise HTTPException(status_code=409, detail="Bu soru zaten cevaplanmış veya kapatılmış.")
+
+
+@router.get("/forwarded")
+def forwarded_questions(
+    db: DbSession,
+    status: str = Query(STATUS_PENDING),
+    limit: int = Query(100, ge=1, le=500),
+):
+    """Öğrencilerin İME danışmanına ilettiği sorular."""
+    if status not in FORWARD_STATUSES:
+        raise HTTPException(status_code=422, detail="Bilinmeyen durum.")
+    return [_forward_dict(f) for f in report_service.find_forwarded(db, status, limit)]
+
+
+@router.post("/forwarded/{forward_id}/answer")
+def answer_forwarded(forward_id: int, payload: ForwardAnswer, db: DbSession):
+    """Soruyu cevaplar: SSS'de yayımlar veya yalnızca öğrenciye e-postayla gönderir."""
+    item = _get_forward(db, forward_id)
+    _require_pending(item)
+    question, answer = payload.question.strip(), payload.answer.strip()
+    if not answer:
+        raise HTTPException(status_code=422, detail="Cevap boş olamaz.")
+
+    if payload.channel == CHANNEL_FAQ:
+        if not question:
+            raise HTTPException(status_code=422, detail="SSS'de görünecek soru boş olamaz.")
+        answer_forward(db, item, question, answer)
+    else:
+        try:
+            answer_by_email(item, answer)
+        except NoStudentEmail:
+            raise HTTPException(
+                status_code=409,
+                detail="Öğrenci e-posta adresi bırakmadı; cevap e-postayla gönderilemez. "
+                "Cevabı SSS'de yayımlayabilir veya soruyu silebilirsiniz.",
+            ) from None
+        except EmailNotConfigured:
+            raise HTTPException(
+                status_code=503,
+                detail="E-posta ayarları (SMTP) tanımlı değil; cevap gönderilmedi.",
+            ) from None
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"E-posta gönderilemedi; cevap kaydedilmedi. ({exc.__class__.__name__}: {exc})"[:500],
+            ) from exc
+    db.commit()
+    return _forward_dict(item)
+
+
+@router.delete("/forwarded/{forward_id}")
+def delete_forwarded(forward_id: int, db: DbSession):
+    """İletilen soruyu siler. SSS'de yayımlanmış cevabı varsa o kalır (SSS'den
+    kaldırmak için Soru-Cevap Kayıtları'nda gizlenir)."""
+    delete_forward(db, _get_forward(db, forward_id))
+    db.commit()
+    return {"deleted": forward_id}
+
+
+@router.post("/forwarded/{forward_id}/resend-email")
+def resend_forwarded_email(forward_id: int, db: DbSession):
+    """Gönderilemeyen cevap e-postasını yeniden dener."""
+    item = _get_forward(db, forward_id)
+    answer = item.answer or (item.faq_item.answer if item.faq_item is not None else None)
+    if item.status != STATUS_ANSWERED or not item.email or not answer:
+        raise HTTPException(status_code=409, detail="Gönderilecek bekleyen bir e-posta yok.")
+    notify_student(item, str(answer))
+    db.commit()
+    return _forward_dict(item)
+
+
+@router.post("/forwarded/{forward_id}/close")
+def close_forwarded(forward_id: int, db: DbSession):
+    """Soruyu cevaplamadan kapatır; öğrencinin e-posta adresi silinir."""
+    item = _get_forward(db, forward_id)
+    _require_pending(item)
+    close_forward(item)
+    db.commit()
+    return _forward_dict(item)
+
+
+# ------------------------------------------------------------ gece görevi
+
+
+@router.get("/nightly-runs")
+def nightly_runs(db: DbSession, limit: int = Query(20, ge=1, le=100)):
+    return [_run_dict(r) for r in report_service.nightly_runs(db, limit)]
+
+
+@router.post("/nightly/run", status_code=202)
+def trigger_nightly(background_tasks: BackgroundTasks):
+    """Gece görevini hemen (arka planda) başlatır."""
+    if is_nightly_running():
+        raise HTTPException(status_code=409, detail="Gece görevi zaten çalışıyor.")
+    background_tasks.add_task(run_in_background)
+    return {"status": "başlatıldı"}

@@ -1,17 +1,20 @@
-"""Botun cevaplayamadığı soruların İME Komisyonu'na iletilmesi.
+"""Botun cevaplayamadığı soruların İME danışmanına iletilmesi.
 
 Akış:
 1. /chat cevabı "hüküm bulunmamaktadır" ise sunucu, sorunun kendisine bağlı imzalı
    bir anahtar (forward token) döndürür; arayüz öğrenciye "danışmana iletilsin mi?"
    diye sorar.
 2. Evet denirse /chat/forward soruyu anahtarla doğrular ve e-posta istemeden
-   forwarded_questions'a "bekliyor" olarak kaydeder. Anahtar, yalnızca botun gerçekten
-   cevaplayamadığı soruların iletilebilmesini sağlar (API ile rastgele metin
-   gönderilemez). Öğrenci isterse /chat/forward/{id}/email ile sonradan e-posta
-   bırakır (kayda bağlı ikinci anahtarla).
-3. Yönetici panelde cevaplar: cevap sorunun konusuna göre kategorisiyle SSS'ye eklenir
-   (yönetici cevabı olarak; gece görevi ezmez) ve öğrenciye e-postayla bildirilir.
-4. Aynı soru yeniden sorulduğunda komisyonun cevabı bağlama eklenir
+   forwarded_questions'a "bekliyor" olarak kaydeder; danışmana (ALERT_EMAIL_TO)
+   bildirim gider. Anahtar, yalnızca botun gerçekten cevaplayamadığı soruların
+   iletilebilmesini sağlar (API ile rastgele metin gönderilemez). Öğrenci isterse
+   /chat/forward/{id}/email ile sonradan e-posta bırakır (kayda bağlı ikinci anahtarla).
+3. Yönetici panelde iki şekilde cevaplar:
+   - SSS'de yayımla: cevap konusuna göre kategorisiyle SSS'ye eklenir (gece görevi
+     ezmez); öğrenci e-posta bıraktıysa ona da bildirilir.
+   - E-postayla cevapla: kişisel cevap yalnızca öğrenciye gider; saklanmaz ve bot
+     tarafından kullanılmaz.
+4. SSS'de yayımlanan cevap, aynı soru yeniden sorulduğunda bağlama eklenir
    (rag_service.find_commission_answers); bot "hüküm yok" demez.
 """
 
@@ -22,11 +25,17 @@ import os
 import re
 from datetime import datetime
 
+from sqlalchemy.orm import Session
+
 from app.core.mailer import EmailNotConfigured, send_email
 from app.models.document import FaqItem, ForwardedQuestion, QuestionLog
-from app.services.faq_service import canonicalize_question, categorize, mask_personal_data
-from app.services.rag_service import COMMISSION_SOURCE, embed_query
-from sqlalchemy.orm import Session
+from app.services.faq_service import (
+    canonicalize_question,
+    categorize,
+    mask_personal_data,
+)
+from app.services.llm import embed_query
+from app.services.rag_service import COMMISSION_SOURCE
 
 logger = logging.getLogger(__name__)
 

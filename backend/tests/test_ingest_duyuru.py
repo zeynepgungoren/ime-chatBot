@@ -3,9 +3,14 @@
 from datetime import date
 from types import SimpleNamespace
 
-from app.scripts.ingest_duyuru import academic_year_of, chunk_duyuru_text
 from app.services.faq_service import categorize
-from app.services.rag_service import announcement_note, build_citation, is_cited_in, remove_citation
+from app.services.ingest.duyuru import academic_year_of, chunk_duyuru_text
+from app.services.rag_service import (
+    announcement_note,
+    build_citation,
+    is_cited_in,
+    remove_citation,
+)
 
 SAMPLE = """Bitirme Projesi ve İME Projesi Poster Sunumu / Final Dosyası
 Hakkında Sık Sorulan Sorular

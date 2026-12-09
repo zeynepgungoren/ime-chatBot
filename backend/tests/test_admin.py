@@ -3,15 +3,16 @@
 import pytest
 from fastapi.testclient import TestClient
 
-import app.admin as admin
+import app.api.deps as deps
+import app.api.routes.admin as admin
 import app.main as main
-import app.scripts.nightly as nightly
+import app.services.nightly_service as nightly
 from app.core.rate_limit import SlidingWindowRateLimiter
 
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(admin, "_failed_logins", SlidingWindowRateLimiter([(600, 3)]))
+    monkeypatch.setattr(deps, "failed_admin_logins", SlidingWindowRateLimiter([(600, 3)]))
     return TestClient(main.app)
 
 
