@@ -31,6 +31,9 @@ class _Query:
     def all(self):
         return self.rows
 
+    def first(self):
+        return self.rows[0] if self.rows else None
+
 
 class FakeSession:
     def __init__(self, items=None, logs=None):
@@ -132,6 +135,8 @@ def test_forward_endpoint_validates_and_saves(client, monkeypatch):
         return SimpleNamespace(id=7)
 
     monkeypatch.setattr(main, "create_forward", fake_create)
+    notified = []
+    monkeypatch.setattr(main, "notify_advisor", lambda q, url: notified.append((q, url)))
     question = "Yaz okulunda İME yapabilir miyim?"
     token = fw.forward_token(question)
 
@@ -153,6 +158,31 @@ def test_forward_endpoint_validates_and_saves(client, monkeypatch):
     assert r.status_code == 201 and "e-posta adresinize" in r.json()["detail"]
     assert saved == [(question, None), (question, None), (question, "ogrenci@ogr.balikesir.edu.tr")]
     assert client.db.commits == 3
+    assert notified == [(question, "http://testserver/admin")] * 3
+
+    # Aynı soru zaten bekliyorsa danışmana yeniden bildirim gitmez
+    notified.clear()
+    client.db.logs = [_pending(id=7)]
+    assert post().status_code == 201 and notified == []
+
+
+def test_notify_advisor(monkeypatch):
+    sent = []
+    monkeypatch.setattr(fw, "send_email", lambda to, subject, body: sent.append((to, body)))
+    monkeypatch.delenv("ALERT_EMAIL_TO", raising=False)
+    assert not fw.notify_advisor("Soru?") and sent == []  # adres yoksa gönderilmez
+
+    monkeypatch.setenv("ALERT_EMAIL_TO", "danisman@balikesir.edu.tr")
+    assert fw.notify_advisor("Yaz okulunda İME olur mu?", "https://ime.example/admin")
+    to, body = sent[0]
+    assert to == "danisman@balikesir.edu.tr"
+    assert "Yaz okulunda İME olur mu?" in body and "https://ime.example/admin" in body
+
+    def broken(*a):
+        raise OSError("bağlantı yok")
+
+    monkeypatch.setattr(fw, "send_email", broken)
+    assert not fw.notify_advisor("Soru?")  # hata yutulur, iletme bozulmaz
 
 
 def test_forward_add_email_endpoint(client, monkeypatch):

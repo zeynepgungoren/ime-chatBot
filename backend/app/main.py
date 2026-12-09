@@ -25,7 +25,9 @@ from app.services.forward_service import (
     create_forward,
     email_token,
     forward_token,
+    has_pending,
     is_valid_email,
+    notify_advisor,
     verify_email_token,
     verify_forward_token,
 )
@@ -325,7 +327,9 @@ def _clean_email(raw: str | None) -> str | None:
 
 
 @app.post("/chat/forward", status_code=201)
-def forward_question(payload: ForwardRequest, request: Request, db: DbSession):
+def forward_question(
+    payload: ForwardRequest, request: Request, db: DbSession, background_tasks: BackgroundTasks
+):
     """Botun cevaplayamadığı soruyu İME danışmanına iletir; e-posta isteğe bağlıdır.
 
     Dönen email_token ile öğrenci sonradan /chat/forward/{id}/email'e e-posta bırakabilir.
@@ -343,8 +347,12 @@ def forward_question(payload: ForwardRequest, request: Request, db: DbSession):
             detail="Çok fazla soru iletildi. Lütfen daha sonra tekrar deneyin.",
             headers={"Retry-After": str(retry_after)},
         )
+    is_new_question = not has_pending(db, payload.question)
     item = create_forward(db, payload.question, email)
     db.commit()
+    if is_new_question:
+        # Danışmana bildirim; SMTP beklemesin diye cevap döndükten sonra gönderilir
+        background_tasks.add_task(notify_advisor, payload.question, f"{request.base_url}admin")
     detail = "Sorunuz İME danışmanına iletildi. Cevaplandığında Sıkça Sorulan Sorular'da yayımlanacak."
     if email:
         detail += " Cevap ayrıca e-posta adresinize gönderilecek."

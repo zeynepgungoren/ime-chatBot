@@ -98,6 +98,45 @@ def create_forward(db: Session, question: str, email: str | None = None) -> Forw
     return item
 
 
+def has_pending(db: Session, question: str) -> bool:
+    """Aynı soru zaten cevap bekliyor mu (danışmana yeniden bildirim gitmesin diye)."""
+    return (
+        db.query(ForwardedQuestion)
+        .filter(
+            ForwardedQuestion.status == STATUS_PENDING,
+            ForwardedQuestion.question == mask_personal_data(question),
+        )
+        .first()
+        is not None
+    )
+
+
+def notify_advisor(question: str, admin_url: str | None = None) -> bool:
+    """Yeni iletilen soruyu ALERT_EMAIL_TO adresine bildirir. Adres veya SMTP ayarı
+    yoksa sessizce atlar; gönderim hatası soruyu iletmeyi engellemez (yalnızca
+    kaydedilir). Gönderildiyse True."""
+    to = os.getenv("ALERT_EMAIL_TO", "").strip()
+    if not to:
+        return False
+    where = f"Yönetici paneli: {admin_url}\n\n" if admin_url else ""
+    body = (
+        "Merhaba,\n\n"
+        "Bir öğrenci, İME Asistanı'nın cevaplayamadığı bir soruyu size iletti.\n\n"
+        f"Soru:\n{mask_personal_data(question)}\n\n"
+        "Cevaplamak için yönetici panelinde \"Cevap Bekleyen Sorular\" bölümüne bakın.\n"
+        f"{where}"
+        "Bu e-posta otomatik olarak gönderilmiştir."
+    )
+    try:
+        send_email(to, "İME Asistanı: cevap bekleyen yeni soru", body)
+        return True
+    except EmailNotConfigured:
+        return False
+    except Exception:
+        logger.exception("Danışmana yeni soru bildirimi gönderilemedi")
+        return False
+
+
 def attach_email(db: Session, item: ForwardedQuestion, email: str) -> ForwardedQuestion:
     """E-postasız iletilmiş soruya öğrencinin e-postasını ekler. Kayıtta başka bir
     öğrencinin adresi varsa (aynı soru e-postasız birleşmişti) ayrı kayıt açılır."""
