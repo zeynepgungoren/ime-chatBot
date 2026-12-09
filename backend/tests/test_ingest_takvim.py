@@ -1,6 +1,6 @@
 """Takvim bulma ve parçalama testleri (ağ ve veritabanı gerektirmez)."""
 
-from app.scripts.ingest_takvim_templates import (
+from app.services.ingest.takvim import (
     DATE_LINE_RE,
     chunk_takvim_text,
     detect_academic_year,
@@ -121,7 +121,7 @@ def test_fetch_template_links_finds_partner_companies_page(monkeypatch):
     """Görünen metni adresin kendisi olan "anlaşmalı kuruluşlar" bağlantısı alınır."""
     from bs4 import BeautifulSoup
 
-    import app.scripts.ingest_takvim_templates as ingest
+    import app.services.ingest.takvim as ingest
     from app.services.rag_service import _keyword_in_query, tr_lower
 
     html = """<main>
@@ -148,7 +148,7 @@ def test_fetch_template_links_skips_cooperation_protocol_template(monkeypatch):
     """İşbirliği/protokol şablonu öğrencilere verilmediği için alınmaz."""
     from bs4 import BeautifulSoup
 
-    import app.scripts.ingest_takvim_templates as ingest
+    import app.services.ingest.takvim as ingest
 
     html = """<main>
       <a href="/uploads/1759926184500.docx">İşletmede Mesleki Eğitim İşbirliği Şablonu</a>
@@ -164,7 +164,7 @@ def test_fetch_template_links_skips_cooperation_protocol_template(monkeypatch):
 def test_announcement_date_from_url():
     from datetime import date
 
-    from app.scripts.ingest_takvim_templates import announcement_date
+    from app.services.ingest.takvim import announcement_date
 
     url = "https://ceng.balikesir.edu.tr/duyurular/isletmede-mesleki-egitim-takvimi-uzatildi-202612031416"
     assert announcement_date(url) == date(2026, 12, 3)
@@ -175,7 +175,7 @@ def test_find_takvim_announcement_scans_past_page_three_and_stops_at_end(monkeyp
     """Takvim duyurusu listede aşağı düşse de bulunur; liste bitince tarama durur."""
     from bs4 import BeautifulSoup
 
-    import app.scripts.ingest_takvim_templates as ingest
+    import app.services.ingest.takvim as ingest
 
     pages = {
         n: f'<a href="duyurular/sinav-programi-{n}">Sınav Programı {n}</a>' for n in range(1, 6)
@@ -202,7 +202,7 @@ def test_older_takvim_does_not_replace_active_one():
     from datetime import date
     from types import SimpleNamespace
 
-    from app.scripts.ingest_takvim_templates import is_older_than_active
+    from app.services.ingest.takvim import is_older_than_active
 
     def db_with(active):
         chain = SimpleNamespace()

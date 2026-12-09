@@ -1,6 +1,5 @@
 from datetime import datetime
 
-from app.core.database import Base
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     ARRAY,
@@ -16,6 +15,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
+from app.core.database import Base
+
 
 class Document(Base):
     __tablename__ = "documents"
@@ -27,7 +28,7 @@ class Document(Base):
     file_hash = Column(String(64), nullable=False, index=True)
     academic_year = Column(String(20), nullable=True)  # '2025-2026'
     published_at = Column(Date, nullable=True)  # Duyurular: yayın tarihi (güncellik notu için)
-    raw_pdf = Column(LargeBinary, nullable=True)  # Orijinal PDF verisi
+    raw_pdf = Column(LargeBinary, nullable=True)  # Orijinal PDF (arşiv; site değişirse kaynak elde kalır)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -44,7 +45,6 @@ class DocumentChunk(Base):
         Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
     )
     article_no = Column(String(100), nullable=True)  # 'Madde 11(1)-k'
-    topic = Column(String(150), nullable=True)  # 'Devamsızlık', 'AGNO'
     content = Column(Text, nullable=False)
     embedding = Column(Vector(1024), nullable=True)  # bge-m3 vektör boyutu
 
@@ -54,13 +54,13 @@ class DocumentChunk(Base):
 class FaqItem(Base):
     """Herkese açık SSS başlığı: aynı anlamdaki soruların derlenmiş hâli.
 
-    question_logs tablosundan gece çalışan görevle (app.scripts.build_faq) üretilir.
+    question_logs tablosundan gece çalışan görevle (faq_service.rebuild_faq) üretilir.
     """
 
     __tablename__ = "faq_items"
 
     id = Column(Integer, primary_key=True, index=True)
-    category = Column(String(100), nullable=False)  # 'Takvim', 'Yönerge', 'Duyuru', 'Komisyon', 'Belgeler', 'Genel'
+    category = Column(String(100), nullable=False)  # Konu: faq_service.CATEGORIES
     question = Column(Text, nullable=False)  # Dil modelinin yazdığı temiz, genel soru
     answer = Column(Text, nullable=False)  # Temiz sorudan, güncel belgelerle üretilen cevap
     reference_article = Column(Text, nullable=True)  # Kaynaklar, "; " ile ayrılmış
@@ -100,9 +100,9 @@ class QuestionLog(Base):
 
 
 class ForwardedQuestion(Base):
-    """Botun cevaplayamadığı ("hüküm bulunmamaktadır") ve öğrencinin İME Komisyonu'na
-    iletilmesini istediği soru. Yönetici cevaplayınca cevap SSS'ye eklenir ve
-    öğrenciye e-postayla bildirilir.
+    """Botun cevaplayamadığı ("hüküm bulunmamaktadır") ve öğrencinin İME danışmanına
+    iletilmesini istediği soru. Yönetici cevabı SSS'de yayımlar (öğrenci e-posta
+    bıraktıysa ona da bildirilir) veya yalnızca öğrenciye e-postayla gönderir.
 
     E-posta adresi yalnızca cevabı bildirmek için tutulur: bildirim gönderilince
     veya soru kapatılınca silinir.

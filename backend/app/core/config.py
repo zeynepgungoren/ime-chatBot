@@ -1,0 +1,51 @@
+"""Uygulama ayarları: kök dizindeki .env bir kez, burada yüklenir.
+
+Ayar okuyan her modül önce bunu içe aktarır (app.core.database de dahil), böylece
+API, gece görevi ve komut satırı betikleri aynı ayarlarla çalışır.
+
+ADMIN_TOKEN, SMTP_* ve ALERT_EMAIL_TO gibi değerler çalışma anında os.getenv ile
+okunur (testler bunları değiştirebilir); burada yalnızca başlangıçta sabitlenen
+ayarlar tutulur.
+"""
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT_DIR = Path(__file__).resolve().parents[3]
+load_dotenv(ROOT_DIR / ".env")
+
+
+def env_int(name: str, default: int) -> int:
+    return int(os.getenv(name, str(default)))
+
+
+def env_flag(name: str, default: bool = True) -> bool:
+    return os.getenv(name, "true" if default else "false").lower() != "false"
+
+
+# Veritabanı
+POSTGRES_USER = os.getenv("POSTGRES_USER", "ime")
+POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "degistir_beni")
+POSTGRES_DB = os.getenv("POSTGRES_DB", "ime_db")
+POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
+POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
+
+# Gece görevinin (belge güncelleme + SSS) çalıştığı saat (yerel saat);
+# NIGHTLY_JOBS_ENABLED=false zamanlayıcıyı kapatır.
+NIGHTLY_JOB_HOUR = env_int("NIGHTLY_JOB_HOUR", 3)
+NIGHTLY_JOBS_ENABLED = env_flag("NIGHTLY_JOBS_ENABLED")
+
+# IP başına soru sınırı (0 = sınırsız). Groq'un ücretsiz katmanı günde 200 bin token
+# veriyor; bir cevap ~5.500 token harcadığı için bu ~36 cevap eder. Sınır, tek kişinin
+# kotayı tüketmesini zorlaştırır.
+RATE_LIMIT_PER_MINUTE = env_int("RATE_LIMIT_PER_MINUTE", 6)
+RATE_LIMIT_PER_DAY = env_int("RATE_LIMIT_PER_DAY", 60)
+
+# Arayüz aynı adresten sunulduğu için CORS gerekmez. Başka bir alan adından
+# çağrılacaksa virgülle ayırarak yazılır: ALLOWED_ORIGINS=https://ime.ornek.edu.tr
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
+# /docs (Swagger) geliştirme için açık; yayında ENABLE_API_DOCS=false yapılmalı
+ENABLE_API_DOCS = env_flag("ENABLE_API_DOCS")

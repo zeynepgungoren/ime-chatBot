@@ -6,7 +6,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-import app.admin as admin
+import app.api.deps as deps
+import app.api.routes.admin as admin
+import app.api.routes.chat as chat
+import app.api.routes.forward as forward_routes
 import app.main as main
 import app.services.forward_service as fw
 from app.core.database import get_db
@@ -94,12 +97,12 @@ def test_is_no_answer_and_category():
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "anahtar")
-    monkeypatch.setattr(main, "embed_query", lambda q: [0.0] * 1024)
-    monkeypatch.setattr(main, "log_question", lambda *a, **kw: None)
-    monkeypatch.setattr(main, "condense_question", lambda q, h: q)
-    monkeypatch.setattr(main, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
-    monkeypatch.setattr(main, "forward_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
-    monkeypatch.setattr(admin, "_failed_logins", SlidingWindowRateLimiter([(600, 100)]))
+    monkeypatch.setattr(chat, "embed_query", lambda q: [0.0] * 1024)
+    monkeypatch.setattr(chat, "log_question", lambda *a, **kw: None)
+    monkeypatch.setattr(chat, "condense_question", lambda q, h: q)
+    monkeypatch.setattr(chat, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
+    monkeypatch.setattr(forward_routes, "forward_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
+    monkeypatch.setattr(deps, "failed_admin_logins", SlidingWindowRateLimiter([(600, 100)]))
     db = FakeSession()
     main.app.dependency_overrides[get_db] = lambda: db
     c = TestClient(main.app)
@@ -109,7 +112,7 @@ def client(monkeypatch):
 
 
 def _answer(monkeypatch, answer, sources):
-    monkeypatch.setattr(main, "generate_chat_response", lambda db, q, query_vec=None, **kw: {
+    monkeypatch.setattr(chat, "generate_chat_response", lambda db, q, query_vec=None, **kw: {
         "answer": answer, "sources": sources, "templates": []})
 
 
@@ -134,9 +137,9 @@ def test_forward_endpoint_validates_and_saves(client, monkeypatch):
         saved.append((q, email))
         return SimpleNamespace(id=7)
 
-    monkeypatch.setattr(main, "create_forward", fake_create)
+    monkeypatch.setattr(forward_routes, "create_forward", fake_create)
     notified = []
-    monkeypatch.setattr(main, "notify_advisor", lambda q, url: notified.append((q, url)))
+    monkeypatch.setattr(forward_routes, "notify_advisor", lambda q, url: notified.append((q, url)))
     question = "Yaz okulunda İME yapabilir miyim?"
     token = fw.forward_token(question)
 
@@ -221,8 +224,8 @@ def test_answer_without_email_publishes_silently(monkeypatch):
 
 
 def test_forward_endpoint_rate_limit(client, monkeypatch):
-    monkeypatch.setattr(main, "create_forward", lambda *a: SimpleNamespace(id=1))
-    monkeypatch.setattr(main, "forward_rate_limiter", SlidingWindowRateLimiter([(3600, 2)]))
+    monkeypatch.setattr(forward_routes, "create_forward", lambda *a: SimpleNamespace(id=1))
+    monkeypatch.setattr(forward_routes, "forward_rate_limiter", SlidingWindowRateLimiter([(3600, 2)]))
     token = fw.forward_token("Soru?")
     body = {"question": "Soru?", "token": token, "email": "a@ornek.edu.tr"}
     codes = [client.post("/chat/forward", json=body).status_code for _ in range(3)]

@@ -1,13 +1,13 @@
 import logging
-import os
 import re
 from datetime import date
-from functools import lru_cache
 
-from app.models.document import Document, DocumentChunk, FaqItem, Template
-from groq import Groq
-from sentence_transformers import SentenceTransformer
 from sqlalchemy.orm import Session, contains_eager
+
+from app.core.text import tr_lower
+from app.models.document import Document, DocumentChunk, FaqItem, Template
+from app.services.llm import complete, embed_query
+from app.services.question_matching import find_same_questions
 
 logger = logging.getLogger(__name__)
 
@@ -76,31 +76,6 @@ def is_no_answer(answer: str, sources: list[str]) -> bool:
     return not sources and NO_ANSWER_MARKER in tr_lower(answer)
 
 
-@lru_cache(maxsize=1)
-def get_embedding_model() -> SentenceTransformer:
-    return SentenceTransformer("BAAI/bge-m3")
-
-
-def embed_query(query: str) -> list[float]:
-    return get_embedding_model().encode(query, normalize_embeddings=True).tolist()
-
-
-@lru_cache(maxsize=1)
-def get_groq_client() -> Groq:
-    # Tek istemci: bağlantı havuzu istekler arasında yeniden kullanılır
-    return Groq(api_key=os.getenv("GROQ_API_KEY"))
-
-
-def tr_lower(text: str) -> str:
-    """Türkçe küçük harf. str.lower() "İ"yi "i̇" (i + birleşik nokta) yaptığı için
-    "İşbirliği" -> "işbirliği" eşleşmesi bozuluyordu; İ/I önce elle çevrilir."""
-    return text.replace("İ", "i").replace("I", "ı").lower()
-
-
-def get_groq_model() -> str:
-    return os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-
-
 CONDENSE_PROMPT = """Bir öğrenci İME (İşletmede Mesleki Eğitim) asistanıyla konuşuyor.
 Sana önceki konuşma ve öğrencinin SON SORUSU verilecek.
 Son soru önceki konuşmaya dayanıyorsa ("peki ...?", "bunu aşarsam?", "ya ikinci öğretimde?"),
@@ -125,15 +100,9 @@ def condense_question(question: str, history: list[dict]) -> str:
         f"Öğrenci: {t['question']}\nAsistan: {t['answer'][:MAX_HISTORY_ANSWER_CHARS]}"
         for t in turns
     )
-    completion = get_groq_client().chat.completions.create(
-        model=get_groq_model(),
-        temperature=0,
-        messages=[
-            {"role": "system", "content": CONDENSE_PROMPT},
-            {"role": "user", "content": f"ÖNCEKİ KONUŞMA:\n{convo}\n\nSON SORU: {question}"},
-        ],
-    )
-    condensed = (completion.choices[0].message.content or "").strip().strip('"“”')
+    condensed = complete(
+        CONDENSE_PROMPT, f"ÖNCEKİ KONUŞMA:\n{convo}\n\nSON SORU: {question}"
+    ).strip('"“”')
     # Model boş veya aşırı uzun bir şey döndürürse orijinal soruyla devam et
     return condensed if 0 < len(condensed) <= 500 else question
 
@@ -396,8 +365,6 @@ def find_commission_answers(
     candidates = _commission_candidates(db, query_vec)
     if not candidates or question is None:
         return candidates
-    from app.services.faq_service import find_same_questions  # döngüsel içe aktarmayı önler
-
     try:
         same = find_same_questions(question, [str(c.question) for c in candidates])
     except Exception:
@@ -489,19 +456,11 @@ def answer_question(
             f"İME web sayfasında yayımlanan şablon ve belgeler:\n{template_lines}"
         )
 
-    completion = get_groq_client().chat.completions.create(
-        model=get_groq_model(),
+    answer_text = complete(
+        SYSTEM_PROMPT,
+        f"RESMİ İME BAĞLAM METİNLERİ:\n{context_text}\n\nÖĞRENCİ SORUSU:\n{question}",
         temperature=0.1,  # Halüsinasyonu önlemek için düşük sıcaklık
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": f"RESMİ İME BAĞLAM METİNLERİ:\n{context_text}\n\nÖĞRENCİ SORUSU:\n{question}",
-            },
-        ],
     )
-
-    answer_text = completion.choices[0].message.content or ""
 
     # Yalnızca cevapta gerçekten adı geçen kaynakları döndür
     sources: list[str] = []
