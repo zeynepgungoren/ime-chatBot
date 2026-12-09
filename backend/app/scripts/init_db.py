@@ -37,6 +37,13 @@ def create_tables():
         conn.execute(
             text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS published_at DATE")
         )
+        conn.execute(
+            text(
+                "ALTER TABLE forwarded_questions "
+                "ADD COLUMN IF NOT EXISTS answer TEXT, "
+                "ADD COLUMN IF NOT EXISTS answer_channel VARCHAR(10)"
+            )
+        )
     print("Veritabanı tabloları başarıyla oluşturuldu.")
 
 

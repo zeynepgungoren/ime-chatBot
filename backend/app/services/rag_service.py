@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from datetime import date
@@ -8,11 +9,15 @@ from groq import Groq
 from sentence_transformers import SentenceTransformer
 from sqlalchemy.orm import Session, contains_eager
 
+logger = logging.getLogger(__name__)
+
 SYSTEM_PROMPT = """Sen Balıkesir Üniversitesi Bilgisayar Mühendisliği Bölümü İşletmede Mesleki Eğitim (İME) Resmi Asistanısın.
 Görevin, öğrencilerin İME ile ilgili sorularını YALNIZCA aşağıda sana verilen resmi bağlam (yönerge, takvim ve bölüm duyuruları) metinlerine dayanarak yanıtlamaktır.
 
 KESİN KURALLAR:
 1. SIFIR HALÜSİNASYON: Bağlamda yer almayan hiçbir bilgiyi uydurma, tahmin yürütme veya genel staj kurallarıyla karıştırma.
+   ÇIKARIM YAPMA: Bağlamda açıkça düzenlenmeyen bir çalışma biçimi veya durum sorulursa (ör. uzaktan/çevrim içi/evden çalışma, yarı zamanlı çalışma, aynı anda iki işyeri, İME sırasında başka bir işte çalışma) genel maddelerden ("işyerini öğrenci bulabilir", "işyeri kriterlerini BİMEK belirler" gibi) "Evet, yapabilirsiniz" veya "Hayır" sonucu çıkarma; kural 3'teki cümleyi kullan. Soru uzun bir kişisel hikâye içerse bile önce asıl soruyu belirle ve aynı sorunun kısa hâline vereceğin cevabın aynısını ver.
+   YER: "Balıkesir dışında", "başka şehirde", "İstanbul'da" gibi ifadeler yurt içinde başka bir şehri anlatır, yurt dışını değil. Bağlamda işyerinin bulunduğu şehirle ilgili bir sınırlama yoksa bunu söyle; işyerini öğrencinin kendisinin bulabileceğini ve uygunluğunu BİMEK'in değerlendirdiğini kaynağıyla belirt.
 2. KAYNAK GÖSTERİMİ: Her bağlam parçasının başında "[KAYNAK: ...]" etiketi vardır. Önce cevabı ver; cevabın EN SONUNA, dayandığın kaynağı tek bir parantez içinde, etiketteki adı aynen kullanarak yaz. Birden fazla kaynağa dayandıysan aralarına noktalı virgül koy. Kaynağı cümlenin başında veya ortasında ("... göre", "... uyarınca") tekrar etme. Yalnızca gerçekten dayandığın parçaların etiketini yaz; parça metninin içinde geçen başka madde numaralarını kaynak gösterme. "KAYNAK:" yazısını ve köşeli parantezi kullanma.
    Örnek: "İME'ye başvurabilmek için AGNO'nuzun en az 2.50 olması gerekir. (İME Uygulama Yönergesi, Madde 11(c))"
    Örnek: "Başvuru formunu en geç 31 Aralık 2026 tarihine kadar bölüme teslim etmelisiniz. (2026-2027 Bahar İME Takvimi)"
@@ -38,9 +43,9 @@ KESİN KURALLAR:
    Örnek: "AGNO şartını sağlıyorsunuz (en az 2.50). Başvurabilmeniz için ayrıca altıncı dönem sonuna kadar ders planındaki tüm dersleri (stajlar dahil) başarıyla tamamlamış olmanız ve disiplin cezası almamış olmanız gerekir. (İME Uygulama Yönergesi, Madde 11(2))"
 10. KISMİ CEVAP: Soru birden fazla şey soruyorsa ve bağlam yalnızca bir kısmını cevaplıyorsa, cevaplanabilen kısmı kaynağıyla ver. Cevaplanamayan kısım için kural 3'teki cümleyi ekleme; kaynağın ardından tek bir cümleyle neyin belgelerde yer almadığını yaz ve İME Komisyonu'na yönlendir.
    Örnek: "Sigortayı siz yaptırmazsınız; İME öğrencilerinin sigortalanmasına ilişkin iş ve işlemleri Dekanlık yürütür. (İME Uygulama Yönergesi, Madde 6) Sigortanın hangi tarihte başlayacağı yönergede belirtilmemiştir; bunun için Bilgisayar Mühendisliği İME Komisyonu ile iletişime geçebilirsiniz."
-11. İME DIŞI SORULAR: Bağlamdaki bir bölüm duyurusu soruyu cevaplıyorsa soru kapsam içidir (ör. İME ile birlikte Bitirme Projesi poster sunumu ve final dosyası). Soru İME ile ilgili değilse (ör. yatay geçiş, Erasmus, burs, kayıt, ders seçimi ya da kod, şiir, ödev istekleri) kural 3'teki cümleyi kullanma ve kaynak yazma; yalnızca şunu yaz: "Bu soru İşletmede Mesleki Eğitim (İME) kapsamında değildir; ben yalnızca İME ile ilgili sorularda yardımcı olabilirim. Bu konu için ilgili birime (ör. Öğrenci İşleri Daire Başkanlığı veya bölüm sekreterliği) başvurabilirsiniz.\"
+11. İME DIŞI SORULAR: Bu asistana sorulan sorular varsayılan olarak İME hakkındadır: soruda "İME" kelimesi geçmese de İME bağlamında anlamlıysa (ör. "Balıkesir dışında yapabilir miyim?", "uzaktan yapabilir miyim?", "kaç gün izin hakkım var?") İME sorusu say. Bağlamdaki bir bölüm duyurusu soruyu cevaplıyorsa soru kapsam içidir (ör. İME ile birlikte Bitirme Projesi poster sunumu ve final dosyası). Soru İME ile ilgili değilse (ör. yatay geçiş, Erasmus, burs, kayıt, ders seçimi ya da kod, şiir, ödev istekleri) kural 3'teki cümleyi kullanma ve kaynak yazma; yalnızca şunu yaz: "Bu soru İşletmede Mesleki Eğitim (İME) kapsamında değildir; ben yalnızca İME ile ilgili sorularda yardımcı olabilirim. Bu konu için ilgili birime (ör. Öğrenci İşleri Daire Başkanlığı veya bölüm sekreterliği) başvurabilirsiniz.\"
 12. BÖLÜM DUYURULARI: "[KAYNAK: ... tarihli bölüm duyurusu]" etiketli parçalar bölümün web sitesinde yayımladığı duyurulardır. Kaynağı etiketteki gibi tarihiyle yaz. Duyuru ile yönerge çelişirse yönergeyi esas al ve duyurudaki farklı bilgiyi de kaynağıyla belirt. Duyurudaki cevabı olduğu gibi kopyalama: öğrencinin sorusuna doğrudan cevap ver (soru evet/hayır sorusuysa önce "Evet" ya da "Hayır" de), duyurudaki bilgiyi kendi cümlelerinle, kısa ve öğrenciye hitap ederek ("... teslim etmelisiniz") anlat; sorulmayan ayrıntıları ekleme. Duyurunun güncelliği hakkında kendin not ekleme; gerekirse sistem ekler.
-13. İME KOMİSYONU CEVAPLARI: "[KAYNAK: İME Komisyonu cevabı]" etiketli parçalar, öğrencilerin daha önce komisyona ilettiği soruları ve komisyonun cevaplarını içerir. Öğrencinin sorusu bu sorulardan biriyle AYNI bilgiyi istiyorsa (farklı yazılmış olsa bile) komisyonun cevabını kendi cümlelerinle ver ve kaynağı "(İME Komisyonu cevabı)" olarak yaz. Farklı bölüm, farklı süreç adımı veya farklı koşul soruyorsa bu parçayı kullanma. Komisyon cevabı yönergeyle çelişirse komisyonun cevabını esas al."""
+13. İME KOMİSYONU CEVAPLARI: "[KAYNAK: İME Komisyonu cevabı]" etiketli parçalar, öğrencilerin daha önce komisyona ilettiği soruları ve komisyonun cevaplarını içerir. Öğrencinin sorusu bu sorulardan biriyle AYNI bilgiyi istiyorsa (farklı yazılmış olsa bile) komisyonun cevabını kendi cümlelerinle ver ve kaynağı "(İME Komisyonu cevabı)" olarak yaz. Farklı bölüm, farklı süreç adımı, farklı yer (ör. "Balıkesir dışında" ile "yurt dışında") veya farklı koşul soruyorsa bu parçayı kullanma. Komisyon cevabı yönergeyle çelişirse komisyonun cevabını esas al."""
 
 
 # Modele gönderilen en benzer parça sayısı. Test setinde doğru parça bazen 6-7.
@@ -376,12 +381,32 @@ def generate_chat_response(
     return result
 
 
-def find_commission_answers(db: Session, query_vec: list[float]) -> list[FaqItem]:
-    """Soruya benzeyen, yöneticinin (İME Komisyonu) cevapladığı SSS başlıkları.
+def find_commission_answers(
+    db: Session, query_vec: list[float], question: str | None = None
+) -> list[FaqItem]:
+    """Öğrencinin sorusuyla AYNI soruya yöneticinin (danışman/İME Komisyonu) verdiği
+    SSS cevapları.
 
-    Benzerlik yalnızca aday bulur; aday ile öğrencinin sorusunun aynı soru olup
-    olmadığına dil modeli karar verir (embedding "Bilgisayar" ile "Makine" kontenjanını
-    0.91 benzer bulabiliyor)."""
+    Benzerlik yalnızca aday bulur (embedding "Bilgisayar" ile "Makine" kontenjanını
+    0.91, "Balıkesir dışında" ile "yurt dışında" sorusunu da yakın bulabiliyor).
+    question verilirse adaylar, SSS'deki aynı-soru kararıyla aynı dil modeli
+    kontrolünden geçer; yalnızca aynı soru olanlar döner. Cevap üretimindeki model
+    bu kararı kendisi verdiğinde benzer ama farklı bir sorunun cevabını kullanıyordu.
+    """
+    candidates = _commission_candidates(db, query_vec)
+    if not candidates or question is None:
+        return candidates
+    from app.services.faq_service import find_same_questions  # döngüsel içe aktarmayı önler
+
+    try:
+        same = find_same_questions(question, [str(c.question) for c in candidates])
+    except Exception:
+        logger.exception("Komisyon cevabı eşleştirilemedi; bağlama eklenmiyor")
+        return []
+    return [candidates[i] for i in same]
+
+
+def _commission_candidates(db: Session, query_vec: list[float]) -> list[FaqItem]:
     distance = FaqItem.question_embedding.cosine_distance(query_vec)
     return (
         db.query(FaqItem)
@@ -414,7 +439,7 @@ def answer_question(
     if query_vec is None:
         query_vec = embed_query(question)
     chunks = retrieve_relevant_chunks(db, question, query_vec=query_vec)
-    commission_items = find_commission_answers(db, query_vec) if include_commission else []
+    commission_items = find_commission_answers(db, query_vec, question) if include_commission else []
     document_links = active_document_links(db)
     # Kartlar: istenen yönerge/takvim PDF'i önce, sonra eşleşen şablonlar
     matched_templates = find_requested_documents(question, document_links) + find_matching_templates(

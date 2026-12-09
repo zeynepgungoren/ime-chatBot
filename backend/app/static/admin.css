@@ -81,6 +81,15 @@ td.when { white-space: nowrap; color: var(--muted); }
 }
 .action-menu .menu button:hover, .action-menu .menu button:focus-visible { background: var(--primary-soft); color: var(--primary); }
 .action-menu .menu button:disabled { opacity: .5; cursor: default; }
+.action-menu .menu button.danger { color: var(--danger); }
+.action-menu .menu button.danger:hover, .action-menu .menu button.danger:focus-visible { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
+.faq-edit[data-mode="answer"] .edit-question, .faq-edit[data-mode="question"] .edit-answer { display: none; }
+.faq-edit .edit-question, .faq-edit .edit-answer { display: flex; flex-direction: column; gap: 6px; }
+.faq-edit input[type=text] {
+  font: inherit; font-size: 14px; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--bg); color: inherit;
+}
+.faq-edit .hint { font-size: 12px; margin: 4px 0 0; }
 .faq-edit { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .faq-edit label { font-size: 13px; font-weight: 600; }
 .faq-edit textarea {
@@ -104,6 +113,8 @@ td.when { white-space: nowrap; color: var(--muted); }
   font: inherit; font-size: 14px; padding: 6px 10px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--bg); color: inherit;
 }
-.forward-admin-actions { display: flex; gap: 6px; flex: none; }
+.forward-admin-actions { display: flex; gap: 6px; flex: none; align-items: flex-start; }
+.btn-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+.btn-danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .fw-email .btn-small { margin-left: 6px; padding: 2px 8px; }
 @media (max-width: 640px) { .forward-admin-actions { align-self: flex-end; } }

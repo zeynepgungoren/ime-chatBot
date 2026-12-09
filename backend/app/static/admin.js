@@ -65,7 +65,7 @@ $("logout").addEventListener("click", () => logout());
 
 const loaders = {
   summary: loadSummary, questions: loadQuestions, forwarded: loadForwarded,
-  unanswered: loadUnanswered, nightly: loadNightly,
+  nightly: loadNightly,
 };
 
 function initialTab() {
@@ -123,6 +123,7 @@ async function loadSummary() {
 // ------------------------------------------------- soru-cevap kayıtları ve SSS
 
 const Q_PAGE = 50;
+const COMMISSION_SOURCE = "İME Komisyonu cevabı"; // rag_service.COMMISSION_SOURCE
 let qOffset = 0;
 const logsById = new Map();
 
@@ -161,6 +162,17 @@ function faqAnswerHtml(log) {
   return title + answer;
 }
 
+function logStatusTag(log) {
+  const fw = log.forward;
+  if (log.faq?.sources.includes(COMMISSION_SOURCE)) return '<span class="tag ok">Danışman cevapladı</span>';
+  if (log.is_answered) return '<span class="tag">Cevaplandı</span>';
+  if (fw?.status === "cevaplandi" && fw.answer_channel === "eposta") {
+    return '<span class="tag ok">Danışman e-postayla cevapladı</span>';
+  }
+  if (fw?.status === "bekliyor") return '<span class="tag">Cevaplanamadı · danışmana iletildi</span>';
+  return '<span class="tag danger">Cevaplanamadı</span>';
+}
+
 function logHtml(log) {
   const f = log.faq;
   const canToggle = f || log.is_answered; // cevaplanamayan ve başlığı olmayan soru zaten SSS'de yok
@@ -171,7 +183,7 @@ function logHtml(log) {
       <div class="log-body">
         <div class="meta">
           <span class="when">${fmtDate(log.created_at)}</span>
-          ${log.is_answered ? '<span class="tag">Cevaplandı</span>' : '<span class="tag danger">Cevaplanamadı</span>'}
+          ${logStatusTag(log)}
         </div>
         <div class="log-q">${escapeHtml(log.question)}</div>
         <div class="log-a">${escapeHtml(log.answer)}</div>
@@ -180,9 +192,16 @@ function logHtml(log) {
           <div class="meta">${faqStatusHtml(log)}</div>
           ${faqAnswerHtml(log)}
         </div>
-        <form class="faq-edit" hidden>
-          <label for="answer-${log.id}">SSS'de gösterilecek cevap</label>
-          <textarea id="answer-${log.id}" rows="6" maxlength="4000" required></textarea>
+        <form class="faq-edit" data-mode="answer" hidden>
+          <div class="edit-question">
+            <label for="question-${log.id}">SSS'de gösterilecek soru</label>
+            <input id="question-${log.id}" type="text" maxlength="500">
+            <p class="muted hint">Öğrencinin soru kaydı değişmez; yalnızca SSS'deki başlık değişir.</p>
+          </div>
+          <div class="edit-answer">
+            <label for="answer-${log.id}">SSS'de gösterilecek cevap</label>
+            <textarea id="answer-${log.id}" rows="6" maxlength="4000"></textarea>
+          </div>
           <div class="actions">
             <button class="btn btn-primary btn-small" type="submit">Kaydet</button>
             <button class="btn btn-outline btn-small" type="button" data-action="cancel">Vazgeç</button>
@@ -194,8 +213,10 @@ function logHtml(log) {
         <summary class="btn btn-outline btn-small">İşlemler</summary>
         <div class="menu" role="menu">
           <button type="button" role="menuitem" data-action="edit">${editLabel}</button>
+          <button type="button" role="menuitem" data-action="edit-question">Soruyu düzenle</button>
           ${f?.is_manual ? '<button type="button" role="menuitem" data-action="restore">Botun cevabına dön</button>' : ""}
           ${canToggle ? `<button type="button" role="menuitem" data-action="toggle">${hidden ? "SSS'de göster" : "SSS'de gizle"}</button>` : ""}
+          <button type="button" role="menuitem" class="danger" data-action="delete">Soruyu sil</button>
         </div>
       </details>
     </article>`;
@@ -228,8 +249,12 @@ function showQuestionsError(err) {
 // Başlık değişince ona bağlı, ekranda olan bütün soruları yenile
 function applyFaq(logId, faq) {
   logsById.get(logId).faq = faq;
+  refreshFaqCards(faq, logId);
+}
+
+function refreshFaqCards(faq, alsoLogId = null) {
   for (const [id, log] of logsById) {
-    if (id === logId || log.faq?.id === faq.id) {
+    if (id === alsoLogId || log.faq?.id === faq.id) {
       log.faq = faq;
       const el = $(`log-${id}`);
       if (el) el.outerHTML = logHtml(log);
@@ -262,11 +287,34 @@ $("q-list").addEventListener("click", async (e) => {
   const menu = btn.closest(".action-menu");
   if (menu) menu.open = false; // seçimden sonra menü kapanır
 
-  if (action === "edit") {
+  if (action === "edit" || action === "edit-question") {
+    const mode = action === "edit" ? "answer" : "question";
+    form.dataset.mode = mode;
     form.hidden = false;
-    // Cevaplanamayan sorunun "hüküm yok" cevabı yerine boş alan
-    form.querySelector("textarea").value = log.faq ? log.faq.answer : (log.is_answered ? log.answer : "");
-    form.querySelector("textarea").focus();
+    form.querySelector(".error-text").textContent = "";
+    const input = form.querySelector(mode === "answer" ? "textarea" : "input");
+    input.value = mode === "answer"
+      // Cevaplanamayan sorunun "hüküm yok" cevabı yerine boş alan
+      ? (log.faq ? log.faq.answer : (log.is_answered ? log.answer : ""))
+      : (log.faq ? log.faq.question : log.question);
+    input.focus();
+    return;
+  }
+  if (action === "delete") {
+    if (!confirm("Bu soru kaydı kalıcı olarak silinecek. Bu işlem geri alınamaz.\n\n" +
+                 "İsim gibi kişisel veri içeren kayıtlar için kullanın; SSS'de görünmesini " +
+                 "istemiyorsanız \"SSS'de gizle\" yeterlidir. Devam edilsin mi?")) return;
+    btn.disabled = true;
+    try {
+      const { faq } = await api(`/questions/${id}`, { method: "DELETE" });
+      logsById.delete(id);
+      card.remove();
+      if (faq) refreshFaqCards(faq);
+      $("q-count").textContent = "Soru kaydı silindi.";
+    } catch (err) {
+      btn.disabled = false;
+      if (err.message !== "401") alert(err.message);
+    }
     return;
   }
   if (action === "cancel") {
@@ -302,20 +350,21 @@ $("q-list").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target.closest(".faq-edit");
   const id = form.closest(".log").id.slice("log-".length);
-  const answer = form.querySelector("textarea").value.trim();
+  const isQuestion = form.dataset.mode === "question";
+  const value = form.querySelector(isQuestion ? "input" : "textarea").value.trim();
   const error = form.querySelector(".error-text");
-  if (!answer) { error.textContent = "Cevap boş olamaz."; return; }
+  if (!value) { error.textContent = isQuestion ? "Soru boş olamaz." : "Cevap boş olamaz."; return; }
   const submit = form.querySelector("button[type=submit]");
   submit.disabled = true;
   try {
-    applyFaq(id, await saveFaq(logsById.get(id), { answer }));
+    applyFaq(id, await saveFaq(logsById.get(id), isQuestion ? { question: value } : { answer: value }));
   } catch (err) {
     submit.disabled = false;
     if (err.message !== "401") error.textContent = err.message;
   }
 });
 
-// ------------------------------------------------ komisyona iletilen sorular
+// ------------------------------------------------ danışmana iletilen sorular
 
 const forwardsById = new Map();
 
@@ -329,31 +378,71 @@ function forwardEmailHtml(f) {
   return "";
 }
 
+function forwardAnswerHtml(f) {
+  if (f.status !== "cevaplandi") return "";
+  if (f.answer_channel === "eposta") {
+    return `
+      <div class="log-faq">
+        <div class="meta"><span class="tag">Kişisel cevap</span> Yalnızca öğrenciye e-postayla gönderildi;
+          SSS'de yayımlanmadı, bot kullanmaz ve metni saklanmaz.</div>
+      </div>`;
+  }
+  const question = f.faq ? f.faq.question : "";
+  const answer = f.faq ? f.faq.answer : (f.answer || "");
+  return `
+    <div class="log-faq">
+      <div class="meta"><span class="tag ok">SSS'de yayımlandı</span>${question ? ` Soru: ${escapeHtml(question)}` : ""}</div>
+      <p class="faq-a">${escapeHtml(answer)}</p>
+    </div>`;
+}
+
 function forwardHtml(f) {
   const status = { bekliyor: "Cevap bekliyor", cevaplandi: "Cevaplandı", kapatildi: "Kapatıldı" }[f.status] || f.status;
-  const answered = f.faq ? `
-    <div class="log-faq">
-      <div class="meta">SSS'de yayımlanan soru: ${escapeHtml(f.faq.question)}</div>
-      <p class="faq-a">${escapeHtml(f.faq.answer)}</p>
-    </div>` : "";
-  const actions = f.status === "bekliyor" ? `
-    <div class="forward-admin-actions">
-      <button type="button" class="btn btn-primary btn-small" data-act="answer">Cevapla</button>
-      <button type="button" class="btn btn-outline btn-small" data-act="close">Kapat</button>
-    </div>` : "";
+  const pending = f.status === "bekliyor";
   return `
     <div class="log" data-id="${f.id}">
       <div class="log-body">
         <div class="meta"><span class="when">${fmtDate(f.created_at)}</span>
-          <span class="tag${f.status === "bekliyor" ? " danger" : f.status === "cevaplandi" ? " ok" : ""}">${status}</span>
+          <span class="tag${pending ? " danger" : f.status === "cevaplandi" ? " ok" : ""}">${status}</span>
           ${f.answered_at ? `cevap: ${fmtDate(f.answered_at)}` : ""}</div>
         <div class="log-q">${escapeHtml(f.question)}</div>
         <div class="meta fw-email">${forwardEmailHtml(f)}</div>
-        ${answered}
+        ${forwardAnswerHtml(f)}
         <div class="fw-form-slot"></div>
       </div>
-      ${actions}
+      <div class="forward-admin-actions">
+        ${pending ? `
+          <button type="button" class="btn btn-primary btn-small" data-act="answer">Cevapla</button>
+          <button type="button" class="btn btn-outline btn-small" data-act="close">Kapat</button>` : ""}
+        <button type="button" class="btn btn-outline btn-small btn-danger" data-act="delete">Sil</button>
+      </div>
     </div>`;
+}
+
+function answerFormHtml(f) {
+  const id = f.id;
+  const emailNote = f.email
+    ? `Öğrencinin e-postası: ${escapeHtml(f.email)}`
+    : "Öğrenci e-posta bırakmadı: bu soru e-postayla cevaplanamaz.";
+  return `
+    <form class="faq-edit fw-answer">
+      <label for="fwa-${id}">Cevap</label>
+      <textarea id="fwa-${id}" rows="5" maxlength="4000" required></textarea>
+      <label for="fwq-${id}">SSS'de görünecek soru <span class="muted">(yalnızca SSS'de yayımlarken)</span></label>
+      <textarea id="fwq-${id}" rows="2" maxlength="500">${escapeHtml(f.question)}</textarea>
+      <p class="muted hint">
+        <strong>SSS'de yayımla:</strong> herkesin görebileceği genel cevaplar için. Bot aynı soruda bu cevabı kullanır;
+        öğrenci e-posta bıraktıysa ona da gönderilir.<br>
+        <strong>E-postayla cevapla:</strong> kişisel cevaplar için. Yalnızca öğrenciye gider; SSS'de yayımlanmaz, bot kullanmaz, metni saklanmaz.
+        ${escapeHtml(emailNote)}
+      </p>
+      <div class="actions">
+        <button type="submit" class="btn btn-primary btn-small" data-channel="sss">SSS'de yayımla</button>
+        <button type="submit" class="btn btn-outline btn-small" data-channel="eposta">E-postayla cevapla</button>
+        <button type="button" class="btn btn-outline btn-small" data-act="cancel">Vazgeç</button>
+      </div>
+      <p class="error-text" role="alert"></p>
+    </form>`;
 }
 
 async function loadForwarded() {
@@ -364,6 +453,12 @@ async function loadForwarded() {
   const empty = { bekliyor: "Cevap bekleyen soru yok.", cevaplandi: "Henüz cevaplanan soru yok.", kapatildi: "Kapatılan soru yok." };
   $("fw-list").innerHTML = items.length ? items.map(forwardHtml).join("") : `<p class="muted">${empty[status]}</p>`;
   if (status === "bekliyor") setForwardBadge(items.length);
+}
+
+function removeForwardRow(row, wasPending) {
+  forwardsById.delete(Number(row.dataset.id));
+  row.remove();
+  if (wasPending) setForwardBadge(Math.max(0, Number($("fw-badge").textContent || 0) - 1));
 }
 
 $("fw-status").addEventListener("change", () => { $("fw-msg").textContent = ""; loadForwarded(); });
@@ -380,31 +475,29 @@ $("fw-list").addEventListener("click", async (e) => {
   if (act === "answer") {
     const slot = row.querySelector(".fw-form-slot");
     if (slot.innerHTML) { slot.innerHTML = ""; return; } // ikinci tıklama formu kapatır
-    slot.innerHTML = `
-      <form class="faq-edit fw-answer">
-        <label for="fwq-${id}">SSS'de görünecek soru</label>
-        <textarea id="fwq-${id}" rows="2" maxlength="500" required>${escapeHtml(f.question)}</textarea>
-        <label for="fwa-${id}">Cevap</label>
-        <textarea id="fwa-${id}" rows="5" maxlength="4000" required></textarea>
-        <div class="actions">
-          <button type="submit" class="btn btn-primary btn-small">Cevapla ve yayımla</button>
-          <button type="button" class="btn btn-outline btn-small" data-act="cancel">Vazgeç</button>
-        </div>
-        <p class="error-text" role="alert"></p>
-      </form>`;
+    slot.innerHTML = answerFormHtml(f);
     slot.querySelector(`#fwa-${id}`).focus();
     return;
   }
   if (act === "cancel") { row.querySelector(".fw-form-slot").innerHTML = ""; return; }
 
   if (act === "close" && !confirm("Soru cevaplanmadan kapatılsın mı? Öğrenciye bilgi gönderilmez ve e-posta adresi silinir.")) return;
+  if (act === "delete" && !confirm(f.faq
+    ? "İletilen soru kaydı silinsin mi? SSS'de yayımlanan cevap silinmez; SSS'den kaldırmak için Soru-Cevap Kayıtları'nda \"SSS'de gizle\"yi kullanın."
+    : "İletilen soru kalıcı olarak silinsin mi? Öğrenciye bilgi gönderilmez.")) return;
+
   btn.disabled = true;
   try {
+    if (act === "delete") {
+      await api(`/forwarded/${id}`, { method: "DELETE" });
+      removeForwardRow(row, f.status === "bekliyor");
+      $("fw-msg").textContent = "Soru silindi.";
+      return;
+    }
     const updated = await api(`/forwarded/${id}/${act === "close" ? "close" : "resend-email"}`, { method: "POST" });
     if (act === "close") {
-      row.remove();
+      removeForwardRow(row, true);
       $("fw-msg").textContent = "Soru kapatıldı.";
-      setForwardBadge(Math.max(0, Number($("fw-badge").textContent || 0) - 1));
     } else {
       forwardsById.set(id, updated);
       row.outerHTML = forwardHtml(updated);
@@ -421,36 +514,38 @@ $("fw-list").addEventListener("submit", async (e) => {
   if (!form) return;
   const row = form.closest(".log");
   const id = Number(row.dataset.id);
-  const [question, answer] = [...form.querySelectorAll("textarea")].map((t) => t.value.trim());
+  const f = forwardsById.get(id);
+  const channel = e.submitter?.dataset.channel || "sss";
+  const answer = form.querySelector(`#fwa-${id}`).value.trim();
+  const question = form.querySelector(`#fwq-${id}`).value.trim();
   const error = form.querySelector(".error-text");
-  if (!question || !answer) { error.textContent = "Soru ve cevap boş olamaz."; return; }
-  const submit = form.querySelector('[type="submit"]');
-  submit.disabled = true;
+  error.textContent = "";
+  if (!answer) { error.textContent = "Cevap boş olamaz."; return; }
+  if (channel === "eposta" && !f.email) {
+    error.textContent = "Öğrenci e-posta adresi bırakmadığı için cevap gönderilmedi. Cevabı SSS'de yayımlayabilir veya soruyu silebilirsiniz.";
+    return;
+  }
+  if (channel === "sss" && !question) { error.textContent = "SSS'de görünecek soru boş olamaz."; return; }
+
+  const buttons = form.querySelectorAll('[type="submit"]');
+  buttons.forEach((b) => { b.disabled = true; });
   try {
-    const updated = await api(`/forwarded/${id}/answer`, { method: "POST", body: JSON.stringify({ question, answer }) });
-    row.remove();
-    setForwardBadge(Math.max(0, Number($("fw-badge").textContent || 0) - 1));
-    $("fw-msg").textContent = updated.email_sent_at
+    const updated = await api(`/forwarded/${id}/answer`, {
+      method: "POST", body: JSON.stringify({ answer, question, channel }),
+    });
+    removeForwardRow(row, true);
+    $("fw-msg").textContent = channel === "eposta"
+      ? "Cevap öğrenciye e-postayla gönderildi (SSS'de yayımlanmadı)."
+      : updated.email_sent_at
       ? "Cevap SSS'de yayımlandı ve öğrenciye e-postayla gönderildi."
       : !updated.email_error
       ? "Cevap SSS'de yayımlandı. (Öğrenci e-posta bırakmadığı için e-posta gönderilmedi.)"
-      : `Cevap SSS'de yayımlandı. E-posta gönderilemedi${updated.email_error ? `: ${updated.email_error}` : ""}. "Cevaplanan" listesinden yeniden deneyebilirsiniz.`;
+      : `Cevap SSS'de yayımlandı. E-posta gönderilemedi: ${updated.email_error}. "Cevaplanan" listesinden yeniden deneyebilirsiniz.`;
   } catch (err) {
-    submit.disabled = false;
+    buttons.forEach((b) => { b.disabled = false; });
     if (err.message !== "401") error.textContent = err.message;
   }
 });
-
-// ------------------------------------------------------- cevaplanamayanlar
-
-async function loadUnanswered() {
-  const rows = await api("/unanswered?days=30");
-  $("unanswered").innerHTML = rows.length ? `
-    <thead><tr><th>Soru</th><th class="num">Sayı</th><th>Son sorulma</th></tr></thead>
-    <tbody>${rows.map((r) => `
-      <tr><td>${escapeHtml(r.question)}</td><td class="num">${r.count}</td><td class="when">${fmtDate(r.last_asked_at)}</td></tr>`).join("")}
-    </tbody>` : '<tbody><tr><td class="muted">Son 30 günde cevaplanamayan soru yok.</td></tr></tbody>';
-}
 
 // -------------------------------------------------------------- gece görevi
 

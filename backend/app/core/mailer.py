@@ -29,8 +29,14 @@ def send_email(to: str, subject: str, body: str) -> None:
     msg["From"] = os.getenv("SMTP_FROM") or os.getenv("SMTP_USER") or "ime-asistani@localhost"
     msg["To"] = to
     msg.set_content(body)
-    with smtplib.SMTP(host, int(os.getenv("SMTP_PORT", "587")), timeout=30) as smtp:
-        if os.getenv("SMTP_STARTTLS", "true").lower() != "false":
+    port = int(os.getenv("SMTP_PORT", "587"))
+    # 465: bağlantı baştan SSL'li (çoğu işletme/hosting e-postası); 587: STARTTLS
+    if port == 465:
+        connection = smtplib.SMTP_SSL(host, port, timeout=30)
+    else:
+        connection = smtplib.SMTP(host, port, timeout=30)
+    with connection as smtp:
+        if port != 465 and os.getenv("SMTP_STARTTLS", "true").lower() != "false":
             smtp.starttls()
         if os.getenv("SMTP_USER"):
             smtp.login(os.environ["SMTP_USER"], os.getenv("SMTP_PASSWORD", ""))

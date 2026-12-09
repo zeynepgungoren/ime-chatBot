@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>Yönetici · İME Asistanı</title>
-  <link rel="stylesheet" href="/static/styles.css?v=10">
-  <link rel="stylesheet" href="/static/admin.css?v=10">
-  <script src="/static/admin.js?v=10" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=16">
+  <link rel="stylesheet" href="/static/admin.css?v=16">
+  <script src="/static/admin.js?v=16" defer></script>
 </head>
 <body class="admin">
   <header class="topbar">
@@ -36,7 +36,6 @@
         <button role="tab" aria-selected="true" data-tab="summary">Özet</button>
         <button role="tab" aria-selected="false" data-tab="questions">Soru-Cevap Kayıtları</button>
         <button role="tab" aria-selected="false" data-tab="forwarded">Cevap Bekleyen Sorular <span id="fw-badge" class="badge-count" hidden></span></button>
-        <button role="tab" aria-selected="false" data-tab="unanswered">Cevaplanamayan Sorular</button>
         <button role="tab" aria-selected="false" data-tab="nightly">Gece Görevi</button>
       </nav>
 
@@ -95,22 +94,17 @@
               <option value="kapatildi">Kapatılan</option>
             </select>
           </div>
-          <p class="muted">Botun cevaplayamadığı ve öğrencinin danışmana iletilmesini istediği sorular.
-            Cevapladığınızda cevap Sıkça Sorulan Sorular'da konusuna uygun kategoride "Yetkili cevabı" olarak yayımlanır ve
-            öğrenci e-posta bıraktıysa ona e-postayla da gönderilir. Aynı soru yeniden sorulduğunda bot bu cevabı kullanır.</p>
+          <p class="muted">Botun cevaplayamadığı ve öğrencinin danışmana iletilmesini istediği sorular. Cevabı iki şekilde verebilirsiniz:</p>
+          <ul class="muted">
+            <li><strong>SSS'de yayımla:</strong> genel cevaplar için. Cevap Sıkça Sorulan Sorular'da "Yetkili cevabı" olarak herkese
+              görünür, bot aynı soruda bu cevabı kullanır; öğrenci e-posta bıraktıysa ona da gönderilir.</li>
+            <li><strong>E-postayla cevapla:</strong> kişisel cevaplar için. Yalnızca öğrencinin bıraktığı e-postaya gider, metni saklanmaz; SSS'de
+              yayımlanmaz. Öğrenci e-posta bırakmadıysa bu seçenek kullanılamaz.</li>
+          </ul>
           <p class="muted">SSS'de görünecek soru metnini düzenleyebilirsiniz (isim, numara gibi kişisel ayrıntıları çıkarın).
             Öğrencinin e-posta adresi cevap gönderilince veya soru kapatılınca silinir.</p>
           <p id="fw-msg" class="muted" role="status"></p>
           <div id="fw-list" class="log-list"></div>
-        </div>
-      </section>
-
-      <section id="tab-unanswered" class="tab" role="tabpanel" hidden>
-        <div class="card">
-          <h3>Botun cevaplayamadığı sorular (son 30 gün)</h3>
-          <p class="muted">Yönergede veya duyurularda karşılığı olmayan konular. Sık sorulanlar
-            komisyonun duyuru yapması veya belgeye eklemesi gereken başlıklar olabilir.</p>
-          <div class="table-wrap"><table id="unanswered"></table></div>
         </div>
       </section>
 

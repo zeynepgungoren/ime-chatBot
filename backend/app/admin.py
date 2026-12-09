@@ -9,18 +9,23 @@ import json
 import os
 import secrets
 from datetime import datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import FaqItem, ForwardedQuestion, NightlyRun, QuestionLog
 from app.scripts.nightly import NightlyAlreadyRunning, is_nightly_running, run_nightly
+from app.core.mailer import EmailNotConfigured
 from app.services.forward_service import (
+    CHANNEL_FAQ,
     STATUS_ANSWERED,
     STATUS_CLOSED,
     STATUS_PENDING,
+    NoStudentEmail,
+    answer_by_email,
     answer_forward,
     close_forward,
+    delete_forward,
     notify_student,
 )
 from app.services.faq_service import (
@@ -28,9 +33,10 @@ from app.services.faq_service import (
     current_state,
     faq_for_log,
     is_stale,
-    normalize_question,
+    delete_question_log,
     restore_bot_answer,
     set_manual_answer,
+    set_question,
 )
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -118,29 +124,6 @@ def summary(db: DbSession, days: int = Query(14, ge=1, le=90)):
     }
 
 
-@router.get("/unanswered")
-def unanswered(db: DbSession, days: int = Query(30, ge=1, le=365)):
-    """Botun cevaplayamadığı sorular; aynı yazılmış olanlar birleştirilir.
-    Komisyona yönergede/duyurularda neyin eksik olduğunu gösterir."""
-    since = datetime.utcnow() - timedelta(days=days)
-    logs = (
-        db.query(QuestionLog)
-        .filter(QuestionLog.is_answered.is_(False), QuestionLog.created_at >= since)
-        .order_by(QuestionLog.created_at.desc())
-        .limit(1000)
-        .all()
-    )
-    grouped: dict[str, dict] = {}
-    for log in logs:
-        key = normalize_question(str(log.question))
-        if key in grouped:
-            grouped[key]["count"] += 1
-        else:
-            grouped[key] = {"question": log.question, "count": 1, "last_asked_at": log.created_at}
-    # En çok sorulan üstte; eşitlikte en son sorulan üstte
-    return sorted(grouped.values(), key=lambda g: (-g["count"], -g["last_asked_at"].timestamp()))
-
-
 def _escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -186,6 +169,16 @@ def questions(
     total = query.count()
     logs = query.order_by(QuestionLog.created_at.desc()).offset(offset).limit(limit).all()
     faq_ids = {log.faq_id for log in logs if log.faq_id is not None}
+    # Danışmana iletilen sorular (aynı metin): kayıtta "iletildi / e-postayla cevaplandı" görünsün
+    texts = {str(log.question) for log in logs if not log.is_answered}
+    forwards: dict[str, ForwardedQuestion] = {}
+    if texts:
+        for fw in db.query(ForwardedQuestion).filter(ForwardedQuestion.question.in_(texts)):
+            # Cevaplanan kayıt bekleyenden, yenisi eskisinden önce gelir
+            current = forwards.get(str(fw.question))
+            rank = (fw.status == STATUS_ANSWERED, fw.created_at)
+            if current is None or rank > (current.status == STATUS_ANSWERED, current.created_at):
+                forwards[str(fw.question)] = fw
     faqs = {f.id: f for f in db.query(FaqItem).filter(FaqItem.id.in_(faq_ids))} if faq_ids else {}
     active_doc_ids, template_paths = current_state(db)
 
@@ -206,6 +199,11 @@ def questions(
                 "is_answered": log.is_answered,
                 "created_at": log.created_at,
                 "faq": faq_info(log.faq_id),
+                "forward": (
+                    {"status": fw.status, "answer_channel": fw.answer_channel}
+                    if (fw := forwards.get(str(log.question))) is not None
+                    else None
+                ),
             }
             for log in logs
         ],
@@ -234,6 +232,29 @@ class FaqUpdate(BaseModel):
     is_approved: bool | None = None
     # Yöneticinin cevabı; verilirse botun cevabının yerine geçer
     answer: str | None = Field(default=None, min_length=1, max_length=4000)
+    # SSS'de görünen soru metni; öğrencinin soru kaydı değişmez
+    question: str | None = Field(default=None, min_length=1, max_length=500)
+
+
+def _clean_text(value: str | None, label: str) -> str | None:
+    if value is None:
+        return None
+    if not value.strip():
+        raise HTTPException(status_code=422, detail=f"{label} boş olamaz.")
+    return value.strip()
+
+
+def _apply_faq_update(db: Session, item: FaqItem, payload: "FaqUpdate", created: bool = False) -> None:
+    answer = _clean_text(payload.answer, "Cevap")
+    question = _clean_text(payload.question, "Soru")
+    if question is not None:
+        set_question(item, question)
+    if answer is not None:
+        set_manual_answer(db, item, answer)
+        if created and payload.is_approved is None:
+            item.is_approved = True  # Yöneticinin cevabı yazıldı: yayınlanabilir
+    if payload.is_approved is not None:
+        item.is_approved = payload.is_approved
 
 
 @router.post("/questions/{log_id}/faq")
@@ -247,19 +268,25 @@ def update_question_faq(log_id: int, payload: FaqUpdate, db: DbSession):
     log = db.get(QuestionLog, log_id)
     if log is None:
         raise HTTPException(status_code=404, detail="Soru kaydı bulunamadı.")
-    answer = payload.answer.strip() if payload.answer is not None else None
-    if payload.answer is not None and not answer:
-        raise HTTPException(status_code=422, detail="Cevap boş olamaz.")
+    _clean_text(payload.answer, "Cevap")  # boş metinle başlık açılmasın
+    _clean_text(payload.question, "Soru")
     created = log.faq_id is None
     item = faq_for_log(db, log)
-    if answer is not None:
-        set_manual_answer(db, item, answer)
-        if created and payload.is_approved is None:
-            item.is_approved = True  # Yöneticinin cevabı yazıldı: yayınlanabilir
-    if payload.is_approved is not None:
-        item.is_approved = payload.is_approved
+    _apply_faq_update(db, item, payload, created)
     db.commit()
     return _faq_response(db, item)
+
+
+@router.delete("/questions/{log_id}")
+def delete_question(log_id: int, db: DbSession):
+    """Soru kaydını kalıcı olarak siler (isim gibi kişisel veri içeren kayıtlar için).
+    Kalan SSS başlığını döndürür (yoksa faq: null)."""
+    log = db.get(QuestionLog, log_id)
+    if log is None:
+        raise HTTPException(status_code=404, detail="Soru kaydı bulunamadı.")
+    item = delete_question_log(db, log)
+    db.commit()
+    return {"faq": _faq_response(db, item) if item is not None else None}
 
 
 def _get_faq(db: Session, faq_id: int) -> FaqItem:
@@ -276,15 +303,9 @@ def _faq_response(db: Session, item: FaqItem) -> dict:
 
 @router.patch("/faq/{faq_id}")
 def update_faq(faq_id: int, payload: FaqUpdate, db: DbSession):
-    """SSS başlığını gizler/gösterir veya cevabını yöneticinin cevabıyla değiştirir."""
+    """SSS başlığını gizler/gösterir; sorusunu veya cevabını (yönetici cevabı) değiştirir."""
     item = _get_faq(db, faq_id)
-    if payload.answer is not None:
-        answer = payload.answer.strip()
-        if not answer:
-            raise HTTPException(status_code=422, detail="Cevap boş olamaz.")
-        set_manual_answer(db, item, answer)
-    if payload.is_approved is not None:
-        item.is_approved = payload.is_approved
+    _apply_faq_update(db, item, payload)
     db.commit()
     return _faq_response(db, item)
 
@@ -320,6 +341,8 @@ def _forward_dict(f: ForwardedQuestion) -> dict:
         "answered_at": f.answered_at,
         "email_sent_at": f.email_sent_at,
         "email_error": f.email_error,
+        "answer": f.answer,
+        "answer_channel": f.answer_channel,
         "faq": {"id": faq.id, "question": faq.question, "answer": faq.answer} if faq else None,
     }
 
@@ -357,32 +380,69 @@ def forwarded_questions(
 
 
 class ForwardAnswer(BaseModel):
-    # SSS'de gösterilecek soru metni (öğrencinin sorusundan kişisel ayrıntılar çıkarılabilir)
-    question: str = Field(min_length=1, max_length=500)
     answer: str = Field(min_length=1, max_length=4000)
+    # sss: SSS'de yayımla (öğrenci e-posta bıraktıysa ona da bildir);
+    # eposta: kişisel cevap, yalnızca öğrencinin e-postasına gider
+    channel: Literal["sss", "eposta"] = "sss"
+    # SSS'de gösterilecek soru metni (yalnızca sss için; kişisel ayrıntılar çıkarılabilir)
+    question: str = Field(default="", max_length=500)
 
 
 @router.post("/forwarded/{forward_id}/answer")
 def answer_forwarded(forward_id: int, payload: ForwardAnswer, db: DbSession):
-    """Soruyu cevaplar: cevap SSS'de yayımlanır ve öğrenciye e-postayla gönderilir."""
+    """Soruyu cevaplar: SSS'de yayımlar veya yalnızca öğrenciye e-postayla gönderir."""
     item = _get_forward(db, forward_id)
     if item.status != STATUS_PENDING:
         raise HTTPException(status_code=409, detail="Bu soru zaten cevaplanmış veya kapatılmış.")
     question, answer = payload.question.strip(), payload.answer.strip()
-    if not question or not answer:
-        raise HTTPException(status_code=422, detail="Soru ve cevap boş olamaz.")
-    answer_forward(db, item, question, answer)
+    if not answer:
+        raise HTTPException(status_code=422, detail="Cevap boş olamaz.")
+
+    if payload.channel == CHANNEL_FAQ:
+        if not question:
+            raise HTTPException(status_code=422, detail="SSS'de görünecek soru boş olamaz.")
+        answer_forward(db, item, question, answer)
+    else:
+        try:
+            answer_by_email(item, answer)
+        except NoStudentEmail:
+            raise HTTPException(
+                status_code=409,
+                detail="Öğrenci e-posta adresi bırakmadı; cevap e-postayla gönderilemez. "
+                "Cevabı SSS'de yayımlayabilir veya soruyu silebilirsiniz.",
+            )
+        except EmailNotConfigured:
+            raise HTTPException(
+                status_code=503,
+                detail="E-posta ayarları (SMTP) tanımlı değil; cevap gönderilmedi.",
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"E-posta gönderilemedi; cevap kaydedilmedi. ({exc.__class__.__name__}: {exc})"[:500],
+            )
     db.commit()
     return _forward_dict(item)
+
+
+@router.delete("/forwarded/{forward_id}")
+def delete_forwarded(forward_id: int, db: DbSession):
+    """İletilen soruyu siler. SSS'de yayımlanmış cevabı varsa o kalır (SSS'den
+    kaldırmak için Soru-Cevap Kayıtları'nda gizlenir)."""
+    item = _get_forward(db, forward_id)
+    delete_forward(db, item)
+    db.commit()
+    return {"deleted": forward_id}
 
 
 @router.post("/forwarded/{forward_id}/resend-email")
 def resend_forwarded_email(forward_id: int, db: DbSession):
     """Gönderilemeyen cevap e-postasını yeniden dener."""
     item = _get_forward(db, forward_id)
-    if item.status != STATUS_ANSWERED or not item.email or item.faq_item is None:
+    answer = item.answer or (item.faq_item.answer if item.faq_item is not None else None)
+    if item.status != STATUS_ANSWERED or not item.email or not answer:
         raise HTTPException(status_code=409, detail="Gönderilecek bekleyen bir e-posta yok.")
-    notify_student(item, str(item.faq_item.answer))
+    notify_student(item, str(answer))
     db.commit()
     return _forward_dict(item)
 

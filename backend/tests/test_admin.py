@@ -213,3 +213,71 @@ def test_question_faq_errors(client, question_faq):
     assert client.post("/admin/api/questions/99/faq", json={"is_approved": False}, headers=h).status_code == 404
     assert client.post("/admin/api/questions/1/faq", json={"answer": "   "}, headers=h).status_code == 422
     assert question_faq.created == []  # hatalı istekte başlık açılmaz
+
+
+def test_question_edit_changes_faq_title(client, question_faq, monkeypatch):
+    edited = []
+    monkeypatch.setattr(admin, "set_question", lambda it, q: edited.append((it.id, q)))
+    h = question_faq.headers
+    assert client.post("/admin/api/questions/2/faq", json={"question": "  "}, headers=h).status_code == 422
+    assert client.post("/admin/api/questions/1/faq", json={"question": ""}, headers=h).status_code == 422
+    assert question_faq.created == [] and edited == []
+
+    r = client.post("/admin/api/questions/2/faq", json={"question": " İME nedir? "}, headers=h)
+    assert r.status_code == 200 and edited == [(7, "İME nedir?")]
+    assert r.json()["answer"] == "Bot cevabı"  # cevaba dokunulmaz
+
+
+def test_delete_question_endpoint(client, question_faq, monkeypatch):
+    deleted = []
+
+    def fake_delete(_db, log):
+        deleted.append(log.id)
+        return question_faq.item if log.id == 2 else None
+
+    monkeypatch.setattr(admin, "delete_question_log", fake_delete)
+    h = question_faq.headers
+    assert client.delete("/admin/api/questions/99", headers=h).status_code == 404
+    r = client.delete("/admin/api/questions/1", headers=h)
+    assert r.status_code == 200 and r.json() == {"faq": None}
+    r = client.delete("/admin/api/questions/2", headers=h)
+    assert r.json()["faq"]["id"] == 7  # başlık kaldı (başka sorular bağlı)
+    assert deleted == [1, 2] and question_faq.db.commits == 2
+
+
+def test_send_email_uses_ssl_on_port_465(monkeypatch):
+    import app.core.mailer as mailer
+
+    calls = []
+
+    class Fake:
+        def __init__(self, host, port, timeout):
+            calls.append((type(self).__name__, host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self):
+            calls.append(("starttls",))
+
+        def login(self, user, password):
+            calls.append(("login", user))
+
+        def send_message(self, msg):
+            calls.append(("send", msg["To"]))
+
+    class SSL(Fake):
+        pass
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP", Fake)
+    monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", SSL)
+    monkeypatch.setenv("SMTP_HOST", "mail.isletme.com.tr")
+    monkeypatch.setenv("SMTP_USER", "ime@isletme.com.tr")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    mailer.send_email("ogrenci@ornek.edu.tr", "Konu", "Metin")
+    # 465: baştan SSL, ayrıca STARTTLS yapılmaz
+    assert calls == [("SSL", "mail.isletme.com.tr", 465), ("login", "ime@isletme.com.tr"),
+                     ("send", "ogrenci@ornek.edu.tr")]

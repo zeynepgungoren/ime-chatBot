@@ -136,6 +136,7 @@ function errorText(status) {
 async function ask(question) {
   if (busy) return;
   setBusy(true);
+  expireForwardPrompts();
   addMessage("user", `<p>${escapeHtml(question)}</p>`);
   const pending = addMessage("bot", '<span class="typing" aria-label="Yanıt hazırlanıyor"><span></span><span></span><span></span></span>');
 
@@ -230,6 +231,7 @@ async function postJson(url, data) {
 function forwardBox(forward) {
   const box = document.createElement("div");
   box.className = "forward";
+  box.dataset.state = "ask"; // ask: karar bekliyor; sending: iletiliyor; done: karar verildi
   box.innerHTML = `
     <p class="forward-ask">Bu soruyu İME danışmanına iletmemizi ister misiniz?</p>
     <div class="forward-actions">
@@ -239,21 +241,36 @@ function forwardBox(forward) {
     <p class="forward-error" role="alert"></p>`;
 
   box.querySelector('[data-act="no"]').addEventListener("click", () => {
+    box.dataset.state = "done";
     box.innerHTML = '<p class="forward-done muted">Soru iletilmedi.</p>';
   });
   const yes = box.querySelector('[data-act="yes"]');
   yes.addEventListener("click", async () => {
+    if (box.dataset.state !== "ask") return;
+    box.dataset.state = "sending";
     yes.disabled = true;
     const { ok, body } = await postJson("/chat/forward", { question: forward.question, token: forward.token });
     if (!ok) {
+      box.dataset.state = "ask";
       box.querySelector(".forward-error").textContent =
         typeof body.detail === "string" ? body.detail : "Soru iletilemedi. Lütfen tekrar deneyin.";
       yes.disabled = false;
       return;
     }
+    box.dataset.state = "done";
     showEmailOffer(box, body);
   });
   return box;
+}
+
+/** Yeni soru sorulunca karar verilmemiş "iletilsin mi?" kutuları kapanır: yalnızca
+ *  "Evet, ilet" denen soru iletilir; cevapsız bırakılan eski bir kutuya sonradan
+ *  (ör. yeni sorunun kutusu sanılarak) yanlışlıkla basılamaz. */
+function expireForwardPrompts() {
+  document.querySelectorAll('.forward[data-state="ask"]').forEach((box) => {
+    box.dataset.state = "done";
+    box.innerHTML = '<p class="forward-done muted">Soru iletilmedi.</p>';
+  });
 }
 
 /** Soru iletildikten sonra: isteğe bağlı "cevabı e-postayla da gönderelim" formu. */

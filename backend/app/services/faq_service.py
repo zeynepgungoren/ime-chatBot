@@ -59,6 +59,10 @@ Hangi adayların yeni soruyla AYNI bilgiyi istediğine karar ver.
   farklı belge veya farklı koşul soran sorular FARKLIDIR
   (örn. "Bilgisayar Müh. kontenjanı" ile "Makine Müh. kontenjanı" FARKLIDIR;
   "İME ne zaman başlıyor" ile "İME ne zaman bitiyor" FARKLIDIR).
+- Farklı yer veya farklı çalışma biçimi soran sorular FARKLIDIR: "Balıkesir dışında"
+  veya "başka şehirde" yurt içinde başka bir şehir demektir, "yurt dışında" değildir
+  (örn. "Balıkesir dışında İME yapabilir miyim?" ile "İME yurt dışında yapılabilir mi?"
+  FARKLIDIR; "uzaktan İME yapabilir miyim?" ile "İstanbul'da İME yapabilir miyim?" FARKLIDIR).
 Yalnızca aynı olan adayların numaralarını virgülle yaz (örn. "2" veya "1,3").
 Hiçbiri aynı değilse yalnızca "YOK" yaz."""
 
@@ -402,6 +406,36 @@ def set_manual_answer(db: Session, item: FaqItem, answer: str) -> None:
     item.edited_at = datetime.utcnow()
     item.updated_at = item.edited_at
     item.source_document_ids = current_versions_of(db, list(item.source_document_ids or [])) or None
+
+
+def set_question(item: FaqItem, question: str) -> None:
+    """SSS'de görünen soru metnini değiştirir. Benzer soruların bu başlığa
+    bağlanması ve kategori yeni metne göre yapılır."""
+    item.question = question
+    item.question_embedding = embed_query(question)
+    item.category = categorize(question)
+    item.updated_at = datetime.utcnow()
+
+
+def delete_question_log(db: Session, log: QuestionLog) -> FaqItem | None:
+    """Soru kaydını kalıcı olarak siler (ör. isim gibi gizlenemeyen kişisel veri).
+
+    Kaydın başlığı, başka soru bağlı değilse ve metni bu kaydın kendisiyse
+    (soru olduğu gibi başlık yapılmışsa) aynı kişisel veriyi taşıyabileceği için
+    o da silinir; yönetici cevabı olan başlıklar korunur. Kalan başlığı döndürür.
+    """
+    item = log.faq_item
+    db.delete(log)
+    db.flush()
+    if item is None:
+        return None
+    remaining = db.query(QuestionLog).filter(QuestionLog.faq_id == item.id).count()
+    if remaining == 0 and not item.is_manual and item.question == log.question:
+        db.delete(item)
+        db.flush()
+        return None
+    item.ask_count = remaining or 1
+    return item
 
 
 # Yöneticinin seçtiği soru, bu kadar benzer bir başlık varsa yeni başlık açmaz
