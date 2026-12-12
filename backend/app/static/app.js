@@ -225,94 +225,102 @@ async function postJson(url, data) {
   }
 }
 
-/** Botun cevaplayamadığı soruda gösterilir: "danışmana iletilsin mi?"; evet denirse
- *  soru hemen (e-postasız) iletilir, ardından isteğe bağlı e-posta formu gösterilir.
+const NOT_FORWARDED = '<p class="forward-done muted">Soru iletilmedi.</p>';
+
+/** Botun cevaplayamadığı soruda gösterilir: "danışmana iletilsin mi?". Evet denirse
+ *  önce (isteğe bağlı) e-posta sorulur; soru ancak bu adımda gönder denince iletilir.
  *  forward = {question, token} (sunucunun imzaladığı soru). */
 function forwardBox(forward) {
   const box = document.createElement("div");
   box.className = "forward";
-  box.dataset.state = "ask"; // ask: karar bekliyor; sending: iletiliyor; done: karar verildi
+  box.dataset.state = "ask"; // ask: iletilsin mi; email: e-posta adımı; sending; done
   box.innerHTML = `
     <p class="forward-ask">Bu soruyu İME danışmanına iletmemizi ister misiniz?</p>
     <div class="forward-actions">
       <button type="button" class="btn btn-primary btn-small" data-act="yes">Evet, ilet</button>
       <button type="button" class="btn btn-outline btn-small" data-act="no">Hayır</button>
-    </div>
-    <p class="forward-error" role="alert"></p>`;
+    </div>`;
 
   box.querySelector('[data-act="no"]').addEventListener("click", () => {
     box.dataset.state = "done";
-    box.innerHTML = '<p class="forward-done muted">Soru iletilmedi.</p>';
+    box.innerHTML = NOT_FORWARDED;
   });
-  const yes = box.querySelector('[data-act="yes"]');
-  yes.addEventListener("click", async () => {
-    if (box.dataset.state !== "ask") return;
-    box.dataset.state = "sending";
-    yes.disabled = true;
-    const { ok, body } = await postJson("/chat/forward", { question: forward.question, token: forward.token });
-    if (!ok) {
-      box.dataset.state = "ask";
-      box.querySelector(".forward-error").textContent =
-        typeof body.detail === "string" ? body.detail : "Soru iletilemedi. Lütfen tekrar deneyin.";
-      yes.disabled = false;
-      return;
-    }
-    box.dataset.state = "done";
-    showEmailOffer(box, body);
+  box.querySelector('[data-act="yes"]').addEventListener("click", () => {
+    if (box.dataset.state === "ask") showEmailStep(box, forward);
   });
   return box;
 }
 
-/** Yeni soru sorulunca karar verilmemiş "iletilsin mi?" kutuları kapanır: yalnızca
- *  "Evet, ilet" denen soru iletilir; cevapsız bırakılan eski bir kutuya sonradan
- *  (ör. yeni sorunun kutusu sanılarak) yanlışlıkla basılamaz. */
-function expireForwardPrompts() {
-  document.querySelectorAll('.forward[data-state="ask"]').forEach((box) => {
-    box.dataset.state = "done";
-    box.innerHTML = '<p class="forward-done muted">Soru iletilmedi.</p>';
-  });
-}
-
-/** Soru iletildikten sonra: isteğe bağlı "cevabı e-postayla da gönderelim" formu. */
-function showEmailOffer(box, sent) {
-  const inputId = `fw-${sent.id}`;
+/** "Evet, ilet"ten sonra: cevabın gönderileceği e-posta (isteğe bağlı), ardından iletme. */
+function showEmailStep(box, forward) {
+  box.dataset.state = "email";
+  const inputId = `fw-${Date.now()}`;
   box.innerHTML = `
-    <p class="forward-done">✓ ${escapeHtml(sent.detail || "Sorunuz iletildi.")}</p>
     <form class="forward-form" novalidate>
       <label for="${inputId}">Cevap geldiğinde e-postayla haber almak ister misiniz? <span class="muted">(isteğe bağlı)</span></label>
       <input id="${inputId}" type="email" maxlength="254" autocomplete="email" placeholder="ornek@ogr.balikesir.edu.tr">
       <p class="forward-note">E-posta adresiniz yalnızca bu sorunun cevabını size iletmek için
         kullanılır ve cevap gönderildikten sonra silinir.</p>
       <div class="forward-actions">
-        <button type="submit" class="btn btn-primary btn-small">E-postamı kaydet</button>
-        <button type="button" class="btn btn-outline btn-small" data-act="skip">Gerek yok</button>
+        <button type="submit" class="btn btn-primary btn-small">Soruyu ilet</button>
+        <button type="button" class="btn btn-outline btn-small" data-act="no-email">E-posta vermeden ilet</button>
+        <button type="button" class="btn btn-outline btn-small" data-act="cancel">Vazgeç</button>
       </div>
       <p class="forward-error" role="alert"></p>
     </form>`;
   const form = box.querySelector("form");
   const input = form.querySelector("input");
   const error = form.querySelector(".forward-error");
-  const done = box.querySelector(".forward-done").outerHTML;
+  const buttons = form.querySelectorAll("button");
 
-  form.querySelector('[data-act="skip"]').addEventListener("click", () => { box.innerHTML = done; });
-  form.addEventListener("submit", async (e) => {
+  async function send(email) {
+    if (box.dataset.state !== "email") return;
+    box.dataset.state = "sending";
+    buttons.forEach((b) => { b.disabled = true; });
+    error.textContent = "";
+    const { ok, body } = await postJson("/chat/forward", {
+      question: forward.question, token: forward.token, email,
+    });
+    if (!ok) {
+      box.dataset.state = "email";
+      buttons.forEach((b) => { b.disabled = false; });
+      error.textContent = typeof body.detail === "string" ? body.detail : "Soru iletilemedi. Lütfen tekrar deneyin.";
+      return;
+    }
+    box.dataset.state = "done";
+    box.innerHTML = `<p class="forward-done">✓ ${escapeHtml(body.detail || "Sorunuz iletildi.")}</p>`;
+  }
+
+  form.addEventListener("submit", (e) => {
     e.preventDefault();
     const email = input.value.trim();
-    if (!email || !input.checkValidity()) {
+    if (!email) {
+      error.textContent = "E-posta adresi yazın ya da \"E-posta vermeden ilet\"i seçin.";
+      input.focus();
+      return;
+    }
+    if (!input.checkValidity()) {
       error.textContent = "Lütfen geçerli bir e-posta adresi girin.";
       input.focus();
       return;
     }
-    const submit = form.querySelector('[type="submit"]');
-    submit.disabled = true;
-    error.textContent = "";
-    const { ok, body } = await postJson(`/chat/forward/${sent.id}/email`, { token: sent.email_token, email });
-    if (!ok) {
-      error.textContent = typeof body.detail === "string" ? body.detail : "E-posta kaydedilemedi. Lütfen tekrar deneyin.";
-      submit.disabled = false;
-      return;
-    }
-    box.innerHTML = `${done}<p class="forward-done">✓ ${escapeHtml(body.detail)}</p>`;
+    send(email);
+  });
+  form.querySelector('[data-act="no-email"]').addEventListener("click", () => send(null));
+  form.querySelector('[data-act="cancel"]').addEventListener("click", () => {
+    box.dataset.state = "done";
+    box.innerHTML = NOT_FORWARDED;
+  });
+  input.focus();
+}
+
+/** Yeni soru sorulunca henüz gönderilmemiş "iletilsin mi?" kutuları (karar veya
+ *  e-posta adımında) kapanır: soru yalnızca gönder denince iletilir; yarım kalan
+ *  eski bir kutu sonradan yanlışlıkla gönderilemez. */
+function expireForwardPrompts() {
+  document.querySelectorAll('.forward[data-state="ask"], .forward[data-state="email"]').forEach((box) => {
+    box.dataset.state = "done";
+    box.innerHTML = NOT_FORWARDED;
   });
 }
 

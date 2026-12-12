@@ -1,5 +1,5 @@
 """FastAPI uygulaması: ara katmanlar, hata yakalama, arayüz dosyaları, route'lar ve
-gece görevi zamanlayıcısı. Uçların kendisi app/api/routes altındadır.
+arka plan görevleri (danışman bildirimi, gece görevi). Uçların kendisi app/api/routes altındadır.
 
 Çalıştırma (backend klasöründen):  uvicorn app.main:app --reload
 """
@@ -16,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.api.routes import admin, chat, forward, pages
 from app.core import config
+from app.services.forward_service import advisor_notify_loop
 from app.services.nightly_service import nightly_loop
 
 logger = logging.getLogger("uvicorn.error")
@@ -23,14 +24,15 @@ logger = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    task = (
-        asyncio.create_task(nightly_loop(config.NIGHTLY_JOB_HOUR))
-        if config.NIGHTLY_JOBS_ENABLED
-        else None
-    )
+    # Arka plan görevleri: danışmana bekleyen soru bildirimi (mesai saatlerinde)
+    # ve gece bakım görevi
+    tasks = [asyncio.create_task(advisor_notify_loop())]
+    if config.NIGHTLY_JOBS_ENABLED:
+        tasks.append(asyncio.create_task(nightly_loop(config.NIGHTLY_JOB_HOUR)))
     yield
-    if task:
+    for task in tasks:
         task.cancel()
+    for task in tasks:
         with suppress(asyncio.CancelledError):
             await task
 
