@@ -49,7 +49,8 @@ def create_tables():
             text(
                 "ALTER TABLE forwarded_questions "
                 "ADD COLUMN IF NOT EXISTS answer TEXT, "
-                "ADD COLUMN IF NOT EXISTS answer_channel VARCHAR(10)"
+                "ADD COLUMN IF NOT EXISTS answer_channel VARCHAR(10), "
+                "ADD COLUMN IF NOT EXISTS advisor_notified_at TIMESTAMP"
             )
         )
     print("Veritabanı tabloları başarıyla oluşturuldu.")

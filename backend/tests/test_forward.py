@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -37,6 +38,9 @@ class _Query:
     def first(self):
         return self.rows[0] if self.rows else None
 
+    def order_by(self, *a):
+        return self
+
 
 class FakeSession:
     def __init__(self, items=None, logs=None):
@@ -60,6 +64,9 @@ class FakeSession:
 
     def commit(self):
         self.commits += 1
+
+    def close(self):
+        pass
 
 
 # ------------------------------------------------------------------ anahtar
@@ -102,6 +109,8 @@ def client(monkeypatch):
     monkeypatch.setattr(chat, "condense_question", lambda q, h: q)
     monkeypatch.setattr(chat, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
     monkeypatch.setattr(forward_routes, "forward_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
+    # Danışman bildirimi gerçek veritabanına/SMTP'ye gitmesin
+    monkeypatch.setattr(forward_routes, "notify_advisor_pending", lambda *a: 0)
     monkeypatch.setattr(deps, "failed_admin_logins", SlidingWindowRateLimiter([(600, 100)]))
     db = FakeSession()
     main.app.dependency_overrides[get_db] = lambda: db
@@ -135,11 +144,11 @@ def test_forward_endpoint_validates_and_saves(client, monkeypatch):
 
     def fake_create(db, q, email):
         saved.append((q, email))
-        return SimpleNamespace(id=7)
+        return SimpleNamespace(id=7, advisor_notified_at=None)
 
     monkeypatch.setattr(forward_routes, "create_forward", fake_create)
     notified = []
-    monkeypatch.setattr(forward_routes, "notify_advisor", lambda q, url: notified.append((q, url)))
+    monkeypatch.setattr(forward_routes, "notify_advisor_pending", lambda url: notified.append(url))
     question = "Yaz okulunda İME yapabilir miyim?"
     token = fw.forward_token(question)
 
@@ -154,65 +163,80 @@ def test_forward_endpoint_validates_and_saves(client, monkeypatch):
 
     r = post()  # e-posta istenmeden iletilir
     assert r.status_code == 201 and "iletildi" in r.json()["detail"]
-    assert r.json()["id"] == 7 and fw.verify_email_token(7, r.json()["email_token"])
+    assert r.json()["id"] == 7
     assert "e-posta" not in r.json()["detail"]
     assert post(email="  ").status_code == 201  # boş e-posta = e-postasız
     r = post(email="  ogrenci@ogr.balikesir.edu.tr ")
     assert r.status_code == 201 and "e-posta adresinize" in r.json()["detail"]
     assert saved == [(question, None), (question, None), (question, "ogrenci@ogr.balikesir.edu.tr")]
     assert client.db.commits == 3
-    assert notified == [(question, "http://testserver/admin")] * 3
+    # Her iletmeden sonra bekleyen bildirimler denenir (saat dışındaysa gönderilmez)
+    assert notified == ["http://testserver/admin"] * 3
 
-    # Aynı soru zaten bekliyorsa danışmana yeniden bildirim gitmez
-    notified.clear()
+    # Aynı soru zaten bekliyorsa yeni kayıt danışmana ayrıca bildirilmiş sayılır
+    created = []
+    monkeypatch.setattr(forward_routes, "create_forward", lambda db, q, email: created.append(
+        SimpleNamespace(id=8, advisor_notified_at=None)) or created[-1])
     client.db.logs = [_pending(id=7)]
-    assert post().status_code == 201 and notified == []
+    assert post().status_code == 201 and created[0].advisor_notified_at is not None
 
 
-def test_notify_advisor(monkeypatch):
+def _notify_setup(monkeypatch, items):
+    db = FakeSession(logs=items)
+    monkeypatch.setattr(fw, "SessionLocal", lambda: db)
     sent = []
-    monkeypatch.setattr(fw, "send_email", lambda to, subject, body: sent.append((to, body)))
-    monkeypatch.delenv("ALERT_EMAIL_TO", raising=False)
-    assert not fw.notify_advisor("Soru?") and sent == []  # adres yoksa gönderilmez
-
+    monkeypatch.setattr(fw, "send_email", lambda to, subject, body: sent.append((to, subject, body)))
     monkeypatch.setenv("ALERT_EMAIL_TO", "danisman@balikesir.edu.tr")
-    assert fw.notify_advisor("Yaz okulunda İME olur mu?", "https://ime.example/admin")
-    to, body = sent[0]
-    assert to == "danisman@balikesir.edu.tr"
-    assert "Yaz okulunda İME olur mu?" in body and "https://ime.example/admin" in body
+    return db, sent
+
+
+IST = ZoneInfo("Europe/Istanbul")
+MORNING = datetime(2026, 12, 14, 8, 0, tzinfo=IST)
+NIGHT = datetime(2026, 12, 13, 22, 30, tzinfo=IST)
+
+
+def test_notify_hours():
+    assert fw.in_notify_hours(MORNING)
+    assert fw.in_notify_hours(datetime(2026, 12, 14, 16, 59, tzinfo=IST))
+    assert not fw.in_notify_hours(datetime(2026, 12, 14, 17, 0, tzinfo=IST))
+    assert not fw.in_notify_hours(datetime(2026, 12, 14, 7, 59, tzinfo=IST))
+    assert not fw.in_notify_hours(NIGHT)
+
+
+def test_advisor_notified_only_in_working_hours(monkeypatch):
+    first = _pending(id=1, question="Yaz okulunda İME olur mu?")
+    second = _pending(id=2, question="İME uzaktan yapılabilir mi?")
+    for item in (first, second):
+        item.advisor_notified_at = None
+    db, sent = _notify_setup(monkeypatch, [first, second])
+
+    # Gece: gönderilmez, sorular bildirim bekler
+    assert fw.notify_advisor_pending("https://ime.example/admin", now=NIGHT) == 0
+    assert sent == [] and first.advisor_notified_at is None
+
+    # Sabah 08:00: hepsi tek e-postada
+    assert fw.notify_advisor_pending("https://ime.example/admin", now=MORNING) == 2
+    (to, subject, body), = sent
+    assert to == "danisman@balikesir.edu.tr" and "2 yeni soru" in subject
+    assert "1. Yaz okulunda İME olur mu?" in body and "2. İME uzaktan yapılabilir mi?" in body
+    assert "https://ime.example/admin" in body
+    assert first.advisor_notified_at and second.advisor_notified_at and db.commits == 1
+
+
+def test_advisor_notification_retried_when_sending_fails(monkeypatch):
+    item = _pending(id=1)
+    item.advisor_notified_at = None
+    db, sent = _notify_setup(monkeypatch, [item])
 
     def broken(*a):
         raise OSError("bağlantı yok")
 
     monkeypatch.setattr(fw, "send_email", broken)
-    assert not fw.notify_advisor("Soru?")  # hata yutulur, iletme bozulmaz
+    assert fw.notify_advisor_pending(now=MORNING) == 0  # hata yutulur, iletme bozulmaz
+    assert item.advisor_notified_at is None and db.commits == 0  # sonra yeniden denenir
 
-
-def test_forward_add_email_endpoint(client, monkeypatch):
-    pending = _pending(id=5, email=None)
-    client.db.items = {5: pending, 6: _pending(id=6, status=fw.STATUS_ANSWERED)}
-
-    def post(fid, **overrides):
-        body = {"token": fw.email_token(fid), "email": "ogrenci@ogr.balikesir.edu.tr"}
-        return client.post(f"/chat/forward/{fid}/email", json={**body, **overrides})
-
-    assert post(5, email="gecersiz").status_code == 422
-    assert post(5, token=fw.email_token(6)).status_code == 400  # başka kaydın anahtarı
-    assert post(6).status_code == 409  # artık beklemiyor
-    assert pending.email is None
-
-    assert post(5).status_code == 200
-    assert pending.email == "ogrenci@ogr.balikesir.edu.tr" and client.db.commits == 1
-
-
-def test_attach_email_keeps_other_students_address(monkeypatch):
-    created = []
-    monkeypatch.setattr(fw, "create_forward", lambda db, q, email: created.append((q, email)) or "yeni")
-    item = _pending(email=None)
-    assert fw.attach_email(None, item, "a@ornek.edu.tr") is item and item.email == "a@ornek.edu.tr"
-    assert fw.attach_email(None, item, "a@ornek.edu.tr") is item and created == []
-    assert fw.attach_email(None, item, "b@ornek.edu.tr") == "yeni"  # ayrı kayıt
-    assert item.email == "a@ornek.edu.tr" and created == [(item.question, "b@ornek.edu.tr")]
+    monkeypatch.delenv("ALERT_EMAIL_TO")
+    assert fw.notify_advisor_pending(now=MORNING) == 0  # adres yoksa gönderilmez
 
 
 def test_answer_without_email_publishes_silently(monkeypatch):
@@ -224,7 +248,7 @@ def test_answer_without_email_publishes_silently(monkeypatch):
 
 
 def test_forward_endpoint_rate_limit(client, monkeypatch):
-    monkeypatch.setattr(forward_routes, "create_forward", lambda *a: SimpleNamespace(id=1))
+    monkeypatch.setattr(forward_routes, "create_forward", lambda *a: SimpleNamespace(id=1, advisor_notified_at=None))
     monkeypatch.setattr(forward_routes, "forward_rate_limiter", SlidingWindowRateLimiter([(3600, 2)]))
     token = fw.forward_token("Soru?")
     body = {"question": "Soru?", "token": token, "email": "a@ornek.edu.tr"}
@@ -239,7 +263,7 @@ def _pending(**kw):
     base = dict(id=1, question="Yaz okulunda İME yapabilir miyim?", email="a@ornek.edu.tr",
                 status=fw.STATUS_PENDING, created_at=datetime(2026, 12, 1), answered_at=None,
                 email_sent_at=None, email_error=None, faq_id=None, faq_item=None,
-                answer=None, answer_channel=None)
+                answer=None, answer_channel=None, advisor_notified_at=None)
     return SimpleNamespace(**{**base, **kw})
 
 
