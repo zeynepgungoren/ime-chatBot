@@ -282,3 +282,57 @@ def test_send_email_uses_ssl_on_port_465(monkeypatch):
     # 465: baştan SSL, ayrıca STARTTLS yapılmaz
     assert calls == [("SSL", "mail.isletme.com.tr", 465), ("login", "ime@isletme.com.tr"),
                      ("send", "ogrenci@ornek.edu.tr")]
+
+
+def _capture_sent_message(monkeypatch):
+    import app.core.mailer as mailer
+
+    sent = []
+
+    class Fake:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self):
+            pass
+
+        def login(self, *a):
+            pass
+
+        def send_message(self, msg):
+            sent.append(msg)
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP", Fake)
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_FROM", "İME Asistanı <ime.asistani@gmail.com>")
+    monkeypatch.delenv("SMTP_USER", raising=False)
+    monkeypatch.delenv("SMTP_NO_REPLY_TO", raising=False)
+    return mailer, sent
+
+
+def test_no_reply_email_cannot_be_answered(monkeypatch):
+    mailer, sent = _capture_sent_message(monkeypatch)
+    mailer.send_email("ogrenci@gmail.com", "Konu", "Metin", no_reply=True)
+    msg = sent[0]
+    # Gönderen adres aynı (Gmail başka adresle göndermez), yanıt no-reply adresine gider
+    assert "ime.asistani@gmail.com" in msg["From"] and "yanıtlamayınız" in str(msg["From"])
+    assert "no-reply@ime-asistani.invalid" in msg["Reply-To"]
+    assert msg["Auto-Submitted"] == "auto-generated" and msg["X-Auto-Response-Suppress"] == "All"
+    assert msg["Message-ID"]
+
+    monkeypatch.setenv("SMTP_NO_REPLY_TO", "noreply@balikesir.edu.tr")
+    mailer.send_email("ogrenci@gmail.com", "Konu", "Metin", no_reply=True)
+    assert "noreply@balikesir.edu.tr" in sent[1]["Reply-To"]
+
+
+def test_regular_email_keeps_reply_to_sender(monkeypatch):
+    mailer, sent = _capture_sent_message(monkeypatch)
+    mailer.send_email("danisman@balikesir.edu.tr", "Konu", "Metin")
+    assert sent[0]["Reply-To"] is None and sent[0]["Auto-Submitted"] is None

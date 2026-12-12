@@ -216,7 +216,8 @@ def answer_email_body(question: str, answer: str, published: bool = True) -> str
         f"Sorunuz:\n{question}\n\n"
         f"Cevap:\n{answer}\n\n"
         f"{note}"
-        "Bu e-posta otomatik olarak gönderilmiştir; lütfen yanıtlamayınız."
+        "Bu e-posta otomatik olarak gönderilmiştir ve yanıtlanamaz; bu adrese yazılan "
+        "mesajlar kimseye ulaşmaz. Yeni bir sorunuz varsa İME Asistanı üzerinden sorabilirsiniz."
     )
 
 
@@ -228,7 +229,7 @@ def notify_student(item: ForwardedQuestion, answer: str) -> None:
         return
     try:
         send_email(str(item.email), "İME Asistanı: sorunuz cevaplandı",
-                   answer_email_body(str(item.question), answer))
+                   answer_email_body(str(item.question), answer), no_reply=True)
     except EmailNotConfigured:
         item.email_error = "E-posta ayarları (SMTP) tanımlı değil."
         return
@@ -323,7 +324,8 @@ def answer_by_email(item: ForwardedQuestion, answer: str) -> None:
     if not item.email:
         raise NoStudentEmail
     send_email(str(item.email), "İME Asistanı: sorunuz cevaplandı",
-               answer_email_body(str(item.question), answer, published=False))
+               answer_email_body(str(item.question), answer, published=False),
+               no_reply=True)
     now = datetime.utcnow()
     item.status = STATUS_ANSWERED
     item.answered_at = now
