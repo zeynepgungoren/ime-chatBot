@@ -1,0 +1,206 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource/atkinson-hyperlegible/400.css";
+@import "@fontsource/atkinson-hyperlegible/700.css";
+
+/* Koyu tema <html class="dark"> ile açılır (erişilebilirlik paneli / tema düğmesi) */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Renkler değişken: koyu tema ve yüksek kontrast yalnızca değişkenleri değiştirir */
+:root {
+  --bg: #f5f7fb;
+  --surface: #ffffff;
+  --ink: #0f1b3d;
+  --body: #33415c;
+  --muted: #5b6b8c;
+  --line: #e3e8f2;
+  --line-strong: #d5dceb;
+  --brand: #2f5bea;
+  --brand-ink: #ffffff;
+  --brand-soft: #eef2ff;
+  --brand-line: #d5dcfb;
+  --violet: #6d5bf5;
+  --peach: #fff1e2;
+  --warn-bg: #fff6e5;
+  --warn-ink: #7a4b00;
+  --ok: #0e8a4f;
+  --danger: #b91c1c;
+  --hero-from: #eaf1ff;
+  --hero-via: #f3f0ff;
+  --hero-to: #fff1e2;
+  color-scheme: light;
+}
+
+.dark {
+  /* Nötr grafit zemin, canlı mavi vurgu (lacivert değil) */
+  --bg: #0e1013;
+  --surface: #171a1f;
+  --ink: #f1f3f5;
+  --body: #c8cdd4;
+  --muted: #8d95a1;
+  --line: #262a31;
+  --line-strong: #343a43;
+  --brand: #6b93ff;
+  --brand-ink: #0b0d10;
+  --brand-soft: #1b2233;
+  --brand-line: #2d3a5a;
+  --violet: #a594ff;
+  --peach: #2a2018;
+  --warn-bg: #2a2313;
+  --warn-ink: #f2c66d;
+  --ok: #4ade80;
+  --danger: #ff8080;
+  --hero-from: #18203a;
+  --hero-via: #1d1b30;
+  --hero-to: #2a1f17;
+  color-scheme: dark;
+}
+
+/* Yüksek kontrast: düz zemin, koyu kenarlar, gölgesiz */
+.hc {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --ink: #000000;
+  --body: #000000;
+  --muted: #1f2937;
+  --line: #000000;
+  --line-strong: #000000;
+  --brand: #0033cc;
+  --brand-soft: #ffffff;
+  --brand-line: #000000;
+  --hero-from: #ffffff;
+  --hero-via: #ffffff;
+  --hero-to: #ffffff;
+}
+.hc.dark {
+  --bg: #000000;
+  --surface: #000000;
+  --ink: #ffffff;
+  --body: #ffffff;
+  --muted: #e5e7eb;
+  --line: #ffffff;
+  --line-strong: #ffffff;
+  --brand: #ffd400;
+  --brand-ink: #000000;
+  --brand-soft: #000000;
+  --brand-line: #ffffff;
+  --hero-from: #000000;
+  --hero-via: #000000;
+  --hero-to: #000000;
+}
+.hc * {
+  box-shadow: none !important;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-body: var(--body);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-brand: var(--brand);
+  --color-brand-ink: var(--brand-ink);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-line: var(--brand-line);
+  --color-violet: var(--violet);
+  --color-peach: var(--peach);
+  --color-warn-bg: var(--warn-bg);
+  --color-warn-ink: var(--warn-ink);
+  --color-ok: var(--ok);
+  --color-danger: var(--danger);
+}
+
+/* Yazı boyutu: bütün ölçüler rem olduğu için kök boyutu her şeyi büyütür */
+html {
+  font-size: 100%;
+}
+html.text-lg-ui {
+  font-size: 112.5%;
+}
+html.text-xl-ui {
+  font-size: 125%;
+}
+
+html.easy-font,
+html.easy-font body {
+  font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
+}
+html.easy-font .font-sans {
+  font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
+}
+
+html.wide-lines p,
+html.wide-lines li {
+  line-height: 1.9;
+  letter-spacing: 0.01em;
+}
+
+html.hl-links a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+html.no-motion *,
+html.no-motion *::before,
+html.no-motion *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+/* Tek ekranlık uygulama: sayfa değil, yalnızca paneller kendi içinde kayar */
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 96px;
+}
+
+:focus-visible {
+  outline: 3px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes typing-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+.typing-dot {
+  animation: typing-dot 1.2s infinite ease-in-out;
+}

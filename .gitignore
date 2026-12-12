@@ -220,3 +220,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# React arayüzünün derlenmiş hâli (frontend/ içinde npm run build üretir)
+backend/app/static/web/
