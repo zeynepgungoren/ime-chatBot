@@ -122,6 +122,9 @@ class ForwardedQuestion(Base):
     answer = Column(Text, nullable=True)  # Yöneticinin cevabı
     # 'sss': SSS'de yayımlandı (bot da kullanır); 'eposta': yalnızca öğrenciye gönderildi
     answer_channel = Column(String(10), nullable=True)
+    # Danışmana "yeni soru" e-postası gittiği zaman; boşsa bildirim bekliyor
+    # (mesai saatleri dışında gelen sorular sabah toplu bildirilir)
+    advisor_notified_at = Column(DateTime, nullable=True)
 
     faq_item = relationship("FaqItem")
 

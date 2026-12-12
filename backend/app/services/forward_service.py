@@ -4,11 +4,11 @@ Akış:
 1. /chat cevabı "hüküm bulunmamaktadır" ise sunucu, sorunun kendisine bağlı imzalı
    bir anahtar (forward token) döndürür; arayüz öğrenciye "danışmana iletilsin mi?"
    diye sorar.
-2. Evet denirse /chat/forward soruyu anahtarla doğrular ve e-posta istemeden
-   forwarded_questions'a "bekliyor" olarak kaydeder; danışmana (ALERT_EMAIL_TO)
-   bildirim gider. Anahtar, yalnızca botun gerçekten cevaplayamadığı soruların
-   iletilebilmesini sağlar (API ile rastgele metin gönderilemez). Öğrenci isterse
-   /chat/forward/{id}/email ile sonradan e-posta bırakır (kayda bağlı ikinci anahtarla).
+2. Evet denirse arayüz cevabın gönderileceği e-postayı sorar (isteğe bağlı). Öğrenci
+   gönderince /chat/forward soruyu anahtarla doğrular, e-postasıyla birlikte
+   forwarded_questions'a "bekliyor" olarak kaydeder. Danışmana (ALERT_EMAIL_TO)
+   bildirim yalnızca 08:00-17:00 arasında gider; dışında gelenler sabah toplu bildirilir. Anahtar, yalnızca botun gerçekten cevaplayamadığı soruların
+   iletilebilmesini sağlar (API ile rastgele metin gönderilemez).
 3. Yönetici panelde iki şekilde cevaplar:
    - SSS'de yayımla: cevap konusuna göre kategorisiyle SSS'ye eklenir (gece görevi
      ezmez); öğrenci e-posta bıraktıysa ona da bildirilir.
@@ -18,15 +18,20 @@ Akış:
    (rag_service.find_commission_answers); bot "hüküm yok" demez.
 """
 
+import asyncio
 import hashlib
 import hmac
 import logging
 import os
 import re
+import threading
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.core import config
+from app.core.database import SessionLocal
 from app.core.mailer import EmailNotConfigured, send_email
 from app.models.document import FaqItem, ForwardedQuestion, QuestionLog
 from app.services.faq_service import (
@@ -74,15 +79,6 @@ def verify_forward_token(question: str, token: str) -> bool:
     return expected is not None and hmac.compare_digest(expected, token)
 
 
-def email_token(forward_id: int) -> str | None:
-    """İletilen kayda sonradan e-posta eklenebilmesi için kayda bağlı anahtar."""
-    return forward_token(f"forward-email:{forward_id}")
-
-
-def verify_email_token(forward_id: int, token: str) -> bool:
-    return verify_forward_token(f"forward-email:{forward_id}", token)
-
-
 def create_forward(db: Session, question: str, email: str | None = None) -> ForwardedQuestion:
     """Soruyu "bekliyor" olarak kaydeder; e-posta isteğe bağlıdır. Aynı soru aynı
     e-postayla (veya ikisi de e-postasız) zaten bekliyorsa yeni kayıt açılmaz."""
@@ -120,39 +116,92 @@ def has_pending(db: Session, question: str) -> bool:
     )
 
 
-def notify_advisor(question: str, admin_url: str | None = None) -> bool:
-    """Yeni iletilen soruyu ALERT_EMAIL_TO adresine bildirir. Adres veya SMTP ayarı
-    yoksa sessizce atlar; gönderim hatası soruyu iletmeyi engellemez (yalnızca
-    kaydedilir). Gönderildiyse True."""
-    to = os.getenv("ALERT_EMAIL_TO", "").strip()
-    if not to:
-        return False
+# ------------------------------------------------- danışmana yeni soru bildirimi
+
+# Bildirim döngüsünün kontrol aralığı (saniye): saat 08:00'de en geç bu kadar sonra gider
+ADVISOR_NOTIFY_CHECK_SECONDS = 300
+_notify_lock = threading.Lock()
+
+
+def in_notify_hours(now: datetime | None = None) -> bool:
+    """Danışmana e-posta gönderilebilecek saatte miyiz (Türkiye saatiyle)?"""
+    now = now or datetime.now(ZoneInfo(config.APP_TIMEZONE))
+    return config.ADVISOR_NOTIFY_START_HOUR <= now.hour < config.ADVISOR_NOTIFY_END_HOUR
+
+
+def advisor_email_body(questions: list[str], admin_url: str | None) -> str:
+    if len(questions) == 1:
+        intro = "Bir öğrenci, İME Asistanı'nın cevaplayamadığı bir soruyu size iletti.\n\n"
+        listed = f"Soru:\n{questions[0]}\n\n"
+    else:
+        intro = f"Öğrenciler, İME Asistanı'nın cevaplayamadığı {len(questions)} soruyu size iletti.\n\n"
+        listed = "Sorular:\n" + "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1)) + "\n\n"
     where = f"Yönetici paneli: {admin_url}\n\n" if admin_url else ""
-    body = (
+    return (
         "Merhaba,\n\n"
-        "Bir öğrenci, İME Asistanı'nın cevaplayamadığı bir soruyu size iletti.\n\n"
-        f"Soru:\n{mask_personal_data(question)}\n\n"
+        f"{intro}{listed}"
         "Cevaplamak için yönetici panelinde \"Cevap Bekleyen Sorular\" bölümüne bakın.\n"
         f"{where}"
         "Bu e-posta otomatik olarak gönderilmiştir."
     )
-    try:
-        send_email(to, "İME Asistanı: cevap bekleyen yeni soru", body)
-        return True
-    except EmailNotConfigured:
-        return False
-    except Exception:
-        logger.exception("Danışmana yeni soru bildirimi gönderilemedi")
-        return False
 
 
-def attach_email(db: Session, item: ForwardedQuestion, email: str) -> ForwardedQuestion:
-    """E-postasız iletilmiş soruya öğrencinin e-postasını ekler. Kayıtta başka bir
-    öğrencinin adresi varsa (aynı soru e-postasız birleşmişti) ayrı kayıt açılır."""
-    if item.email in (None, email):
-        item.email = email
-        return item
-    return create_forward(db, str(item.question), email)
+def notify_advisor_pending(admin_url: str | None = None, now: datetime | None = None) -> int:
+    """Henüz bildirilmemiş bekleyen soruları ALERT_EMAIL_TO adresine tek e-postada
+    bildirir; yalnızca bildirim saatlerinde çalışır. Bildirilen soru sayısını döndürür.
+
+    Adres/SMTP ayarı yoksa veya gönderim başarısız olursa sorular işaretlenmez ve bir
+    sonraki kontrolde yeniden denenir. Soruların iletilmesi bundan etkilenmez."""
+    to = os.getenv("ALERT_EMAIL_TO", "").strip()
+    if not to or not in_notify_hours(now):
+        return 0
+    admin_url = admin_url or (f"{config.PUBLIC_BASE_URL}/admin" if config.PUBLIC_BASE_URL else None)
+    # Sohbet isteği ve zamanlayıcı aynı anda çalışırsa aynı soru iki kez bildirilmesin
+    with _notify_lock:
+        db = SessionLocal()
+        try:
+            items = (
+                db.query(ForwardedQuestion)
+                .filter(
+                    ForwardedQuestion.status == STATUS_PENDING,
+                    ForwardedQuestion.advisor_notified_at.is_(None),
+                )
+                .order_by(ForwardedQuestion.created_at.asc())
+                .all()
+            )
+            if not items:
+                return 0
+            questions = list(dict.fromkeys(str(i.question) for i in items))  # sırayı koruyarak tekil
+            subject = (
+                "İME Asistanı: cevap bekleyen yeni soru"
+                if len(questions) == 1
+                else f"İME Asistanı: cevap bekleyen {len(questions)} yeni soru"
+            )
+            try:
+                send_email(to, subject, advisor_email_body(questions, admin_url))
+            except EmailNotConfigured:
+                return 0
+            except Exception:
+                logger.exception("Danışmana yeni soru bildirimi gönderilemedi")
+                return 0
+            sent_at = datetime.utcnow()
+            for item in items:
+                item.advisor_notified_at = sent_at
+            db.commit()
+            return len(items)
+        finally:
+            db.close()
+
+
+async def advisor_notify_loop() -> None:
+    """Bildirim saatlerinde, bekleyen bildirimleri düzenli aralıkla gönderir (gece
+    gelen sorular sabah saat başlayınca toplu gider)."""
+    while True:
+        try:
+            await asyncio.to_thread(notify_advisor_pending)
+        except Exception:
+            logger.exception("Danışman bildirimi kontrolü başarısız")
+        await asyncio.sleep(ADVISOR_NOTIFY_CHECK_SECONDS)
 
 
 def answer_email_body(question: str, answer: str, published: bool = True) -> str:

@@ -49,3 +49,17 @@ ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(","
 
 # /docs (Swagger) geliştirme için açık; yayında ENABLE_API_DOCS=false yapılmalı
 ENABLE_API_DOCS = env_flag("ENABLE_API_DOCS")
+
+# Saatle ilgili kararlar (danışman bildirim saatleri) bu saat diliminde verilir;
+# sunucu UTC'de çalışsa da Türkiye saati esas alınır.
+APP_TIMEZONE = os.getenv("APP_TIMEZONE", "Europe/Istanbul")
+
+# Danışmana "yeni soru" e-postası yalnızca bu saatler arasında gönderilir
+# (başlangıç dahil, bitiş hariç: 8-17 → 08:00-16:59). Dışında gelen sorular
+# bekletilir ve saat başlayınca tek e-postada toplu bildirilir.
+ADVISOR_NOTIFY_START_HOUR = env_int("ADVISOR_NOTIFY_START_HOUR", 8)
+ADVISOR_NOTIFY_END_HOUR = env_int("ADVISOR_NOTIFY_END_HOUR", 17)
+
+# Sitenin dışarıdan erişilen adresi (ör. https://ime.ornek.edu.tr); bildirim
+# e-postasındaki yönetici paneli bağlantısı için. Boşsa bağlantı eklenmez.
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
