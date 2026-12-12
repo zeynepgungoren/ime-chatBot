@@ -188,7 +188,7 @@ def _notify_setup(monkeypatch, items):
     db = FakeSession(logs=items)
     monkeypatch.setattr(fw, "SessionLocal", lambda: db)
     sent = []
-    monkeypatch.setattr(fw, "send_email", lambda to, subject, body: sent.append((to, subject, body)))
+    monkeypatch.setattr(fw, "send_email", lambda to, subject, body, **kw: sent.append((to, subject, body)))
     monkeypatch.setenv("ALERT_EMAIL_TO", "danisman@balikesir.edu.tr")
     return db, sent
 
@@ -231,7 +231,7 @@ def test_advisor_notification_retried_when_sending_fails(monkeypatch):
     item.advisor_notified_at = None
     db, sent = _notify_setup(monkeypatch, [item])
 
-    def broken(*a):
+    def broken(*a, **kw):
         raise OSError("bağlantı yok")
 
     monkeypatch.setattr(fw, "send_email", broken)
@@ -244,7 +244,7 @@ def test_advisor_notification_retried_when_sending_fails(monkeypatch):
 
 def test_answer_without_email_publishes_silently(monkeypatch):
     monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
-    monkeypatch.setattr(fw, "send_email", lambda *a: pytest.fail("e-posta gönderilmemeli"))
+    monkeypatch.setattr(fw, "send_email", lambda *a, **kw: pytest.fail("e-posta gönderilmemeli"))
     item = _pending(email=None)
     fw.answer_forward(FakeSession(), item, "Soru?", "Cevap.")
     assert item.status == fw.STATUS_ANSWERED and item.email_error is None
@@ -273,7 +273,8 @@ def _pending(**kw):
 def test_answer_forward_publishes_faq_and_emails_student(monkeypatch):
     sent = []
     monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
-    monkeypatch.setattr(fw, "send_email", lambda to, subject, body: sent.append((to, subject, body)))
+    monkeypatch.setattr(fw, "send_email",
+                        lambda to, subject, body, **kw: sent.append((to, subject, body, kw)))
     db, item = FakeSession(), _pending()
 
     faq = fw.answer_forward(db, item, "Yaz okulunda İME yapılabilir mi?", "Hayır, yapılamaz.")
@@ -283,12 +284,13 @@ def test_answer_forward_publishes_faq_and_emails_student(monkeypatch):
     assert faq.question == "Yaz okulunda İME yapılabilir mi?"
     assert item.status == fw.STATUS_ANSWERED and item.faq_id == faq.id
     assert sent[0][0] == "a@ornek.edu.tr" and "Hayır, yapılamaz." in sent[0][2]
+    assert sent[0][3] == {"no_reply": True}  # öğrenci cevabı yanıtlayamaz
     assert item.email is None and item.email_sent_at is not None  # adres gönderimden sonra silinir
 
 
 def test_answer_forward_links_student_question_logs(monkeypatch):
     monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
-    monkeypatch.setattr(fw, "send_email", lambda *a: None)
+    monkeypatch.setattr(fw, "send_email", lambda *a, **kw: None)
     logs = [SimpleNamespace(id=i, faq_id=None, is_answered=False, clustered_at=None) for i in (11, 12)]
     item = _pending(email=None)
     faq = fw.answer_forward(FakeSession(logs=logs), item, "Yaz okulunda İME yapılabilir mi?", "Hayır.")
@@ -299,7 +301,7 @@ def test_answer_forward_links_student_question_logs(monkeypatch):
 
 def test_answer_forward_cleans_unedited_student_question(monkeypatch):
     monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
-    monkeypatch.setattr(fw, "send_email", lambda *a: None)
+    monkeypatch.setattr(fw, "send_email", lambda *a, **kw: None)
     monkeypatch.setattr(fw, "canonicalize_question", lambda q, a: "İME maaşını okul mu öder?")
     item = _pending(question="maaşı okul mu ödüyor")
     faq = fw.answer_forward(FakeSession(), item, "maaşı okul mu ödüyor", "Hayır.")
@@ -317,7 +319,7 @@ def test_answer_forward_cleans_unedited_student_question(monkeypatch):
 def test_answer_forward_keeps_email_when_sending_fails(monkeypatch):
     monkeypatch.setattr(fw, "embed_query", lambda q: [0.1] * 1024)
 
-    def not_configured(*a):
+    def not_configured(*a, **kw):
         raise EmailNotConfigured("yok")
 
     monkeypatch.setattr(fw, "send_email", not_configured)
@@ -326,7 +328,7 @@ def test_answer_forward_keeps_email_when_sending_fails(monkeypatch):
     assert item.status == fw.STATUS_ANSWERED  # cevap yine de yayımlanır
     assert item.email == "a@ornek.edu.tr" and "SMTP" in item.email_error  # yeniden denenebilir
 
-    def broken(*a):
+    def broken(*a, **kw):
         raise ConnectionError("bağlantı yok")
 
     monkeypatch.setattr(fw, "send_email", broken)
@@ -379,24 +381,25 @@ def test_admin_forwarded_rejects_unknown_status(client):
 
 def test_answer_by_email_sends_only_to_student(monkeypatch):
     sent = []
-    monkeypatch.setattr(fw, "send_email", lambda to, subject, body: sent.append((to, body)))
+    monkeypatch.setattr(fw, "send_email", lambda to, subject, body, **kw: sent.append((to, body, kw)))
     item = _pending()
     fw.answer_by_email(item, "Yarın 14.00'te odama gelebilirsiniz.")
     assert sent[0][0] == "a@ornek.edu.tr" and "Yarın 14.00" in sent[0][1]
     assert "Sıkça Sorulan Sorular" not in sent[0][1]  # SSS'de yayımlanmadı
+    assert sent[0][2] == {"no_reply": True} and "yanıtlanamaz" in sent[0][1]
     assert (item.status, item.answer_channel, item.faq_id) == (fw.STATUS_ANSWERED, "eposta", None)
     assert item.answer is None  # kişisel cevap saklanmaz
     assert item.email is None and item.email_sent_at is not None
 
 
 def test_answer_by_email_requires_address_and_working_mail(monkeypatch):
-    monkeypatch.setattr(fw, "send_email", lambda *a: pytest.fail("gönderilmemeli"))
+    monkeypatch.setattr(fw, "send_email", lambda *a, **kw: pytest.fail("gönderilmemeli"))
     item = _pending(email=None)
     with pytest.raises(fw.NoStudentEmail):
         fw.answer_by_email(item, "Cevap.")
     assert item.status == fw.STATUS_PENDING
 
-    def broken(*a):
+    def broken(*a, **kw):
         raise ConnectionError("sunucu yok")
 
     monkeypatch.setattr(fw, "send_email", broken)
@@ -418,14 +421,14 @@ def test_admin_answer_by_email_endpoint(client, monkeypatch):
     r = client.post("/admin/api/forwarded/1/answer", json=body, headers=h)
     assert r.status_code == 409 and "e-posta adresi bırakmadı" in r.json()["detail"]
 
-    def not_configured(*a):
+    def not_configured(*a, **kw):
         raise EmailNotConfigured("yok")
 
     monkeypatch.setattr(fw, "send_email", not_configured)
     assert client.post("/admin/api/forwarded/2/answer", json=body, headers=h).status_code == 503
     assert client.db.items[2].status == fw.STATUS_PENDING and client.db.commits == 0
 
-    monkeypatch.setattr(fw, "send_email", lambda *a: None)
+    monkeypatch.setattr(fw, "send_email", lambda *a, **kw: None)
     r = client.post("/admin/api/forwarded/3/answer", json=body, headers=h)
     assert r.status_code == 200 and r.json()["answer_channel"] == "eposta" and r.json()["faq"] is None
     # SSS seçeneğinde soru metni zorunlu
