@@ -37,28 +37,28 @@ def test_is_publishable():
 def test_categorize_by_topic():
     # Gerçek SSS sorularından; kategori kaynağa değil sorunun konusuna göre
     cases = {
-        "İME nedir?": "Genel Bilgiler",
+        "İME nedir?": "Diğer",
         "İME'ye başvurmak için AGNO kaç olmalı?": "Başvuru ve Kontenjan",
         "Endüstri Mühendisliği için İME kontenjanı kaçtır?": "Başvuru ve Kontenjan",
         "Kimler İME'ye başvurabilir?": "Başvuru ve Kontenjan",
         "Başvuru formunu en geç ne zaman teslim etmeliyim?": "Takvim ve Tarihler",
         "İME hangi dönemde yapılır?": "Takvim ve Tarihler",
         "Poster sunumu tarihleri ne zaman?": "Takvim ve Tarihler",
-        "İME'de en fazla kaç gün devamsızlık yapabilirim?": "Devam ve İzin",
-        "İki gün raporlu, dört gün raporsuz işe gitmezsem ne olur?": "Devam ve İzin",
-        "İME öğrencisinin sigortasını kim öder?": "Sigorta ve Ücret",
-        "İME öğrencisinin maaşını okul mu ödüyor?": "Sigorta ve Ücret",
+        "İME'de en fazla kaç gün devamsızlık yapabilirim?": "Diğer",
+        "İki gün raporlu, dört gün raporsuz işe gitmezsem ne olur?": "Diğer",
+        "İME öğrencisinin sigortasını kim öder?": "Diğer",
+        "İME öğrencisinin maaşını okul mu ödüyor?": "Diğer",
         "Final raporu şablonu nerede?": "Belgeler ve Formlar",
         "İME yönergesine nereden ulaşabilirim?": "Belgeler ve Formlar",
-        "İME Uygulama Yönergesi neyi düzenler?": "Genel Bilgiler",
+        "İME Uygulama Yönergesi neyi düzenler?": "Diğer",
         "İME takviminin PDF bağlantısı nedir?": "Takvim ve Tarihler",
-        "Fakültenin anlaşmalı olduğu kuruluşlar hangileri?": "İşletme",
+        "Fakültenin anlaşmalı olduğu kuruluşlar hangileri?": "Diğer",
         "İME'de başarısız olursam ne olur?": "Rapor, Sunum ve Değerlendirme",
         "Bitirme projesine bahar yarıyılında devam edip İME posterini sunabilir miyim?":
             "Rapor, Sunum ve Değerlendirme",
-        "İME için işletmeyi kim buluyor?": "İşletme",
-        "Anlaşmalı şirketler hangileri?": "İşletme",
-        "İşletme beni takip etmek zorunda mı?": "İşletme",
+        "İME için işletmeyi kim buluyor?": "Diğer",
+        "Anlaşmalı şirketler hangileri?": "Diğer",
+        "İşletme beni takip etmek zorunda mı?": "Diğer",
     }
     for question, category in cases.items():
         assert categorize(question) == category, question
@@ -233,7 +233,7 @@ def test_set_question_recategorizes(monkeypatch):
     import app.services.faq_service as fs
 
     monkeypatch.setattr(fs, "embed_query", lambda q: [0.5])
-    item = SimpleNamespace(question="x", question_embedding=None, category="Genel Bilgiler", updated_at=None)
+    item = SimpleNamespace(question="x", question_embedding=None, category="Diğer", updated_at=None)
     fs.set_question(item, "İME sigortasını kim öder?")
     assert (item.question, item.question_embedding, item.category) == (
-        "İME sigortasını kim öder?", [0.5], "Sigorta ve Ücret")
+        "İME sigortasını kim öder?", [0.5], "Diğer")

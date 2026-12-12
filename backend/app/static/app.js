@@ -258,7 +258,7 @@ function showEmailStep(box, forward) {
   box.innerHTML = `
     <form class="forward-form" novalidate>
       <label for="${inputId}">Cevap geldiğinde e-postayla haber almak ister misiniz? <span class="muted">(isteğe bağlı)</span></label>
-      <input id="${inputId}" type="email" maxlength="254" autocomplete="email" placeholder="ornek@ogr.balikesir.edu.tr">
+      <input id="${inputId}" type="email" maxlength="254" autocomplete="email" placeholder="ornek@gmail.com">
       <p class="forward-note">E-posta adresiniz yalnızca bu sorunun cevabını size iletmek için
         kullanılır ve cevap gönderildikten sonra silinir.</p>
       <div class="forward-actions">
@@ -326,12 +326,13 @@ function expireForwardPrompts() {
 
 // --------------------------------------------------------------------- SSS
 
-// Konular, öğrencinin İME sürecindeki sırasıyla (sunucudaki faq_service.CATEGORIES ile
-// aynı); listede olmayan bir kategori gelirse sona eklenir.
+// SSS başlıkları, gösterim sırasıyla (sunucudaki faq_service.CATEGORIES ile aynı);
+// listede olmayan bir kategori gelirse "Diğer"den önce eklenir.
 const ALL = "Tümü";
+const OTHER = "Diğer";
 const CATEGORIES = [
-  "Genel Bilgiler", "Başvuru ve Kontenjan", "Takvim ve Tarihler", "İşletme",
-  "Devam ve İzin", "Sigorta ve Ücret", "Rapor, Sunum ve Değerlendirme", "Belgeler ve Formlar",
+  "Takvim ve Tarihler", "Başvuru ve Kontenjan", "Rapor, Sunum ve Değerlendirme",
+  "Belgeler ve Formlar", OTHER,
 ];
 let faqItems = [];
 let faqCategory = ALL;
@@ -343,7 +344,7 @@ function normalize(text) {
 
 function categoryOrder() {
   const extra = [...new Set(faqItems.map((f) => f.category))].filter((c) => !CATEGORIES.includes(c));
-  return [...CATEGORIES, ...extra];
+  return [...CATEGORIES.filter((c) => c !== OTHER), ...extra, OTHER];
 }
 
 function faqItemHtml(f) {

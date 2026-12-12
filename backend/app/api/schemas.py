@@ -28,6 +28,18 @@ class ForwardRequest(BaseModel):
     email: str | None = Field(default=None, max_length=254)  # isteğe bağlı
 
 
+MAX_FEEDBACK_CHARS = 1000
+
+
+class FeedbackRequest(BaseModel):
+    # iyi/kotu: bir cevaba verilen oy; genel: asistan hakkında serbest geri bildirim
+    rating: Literal["iyi", "kotu", "genel"]
+    reason: Literal["yanlis", "eksik", "guncel_degil", "anlasilmadi"] | None = None
+    comment: str | None = Field(default=None, max_length=MAX_FEEDBACK_CHARS)
+    question: str | None = Field(default=None, max_length=MAX_QUESTION_CHARS)
+    answer: str | None = Field(default=None, max_length=MAX_ANSWER_CHARS)
+
+
 # ------------------------------------------------------------------ yönetici
 
 

@@ -139,6 +139,23 @@ class Template(Base):
     keywords = Column(Text, nullable=True)  # 'protokol, sözleşme, imza'
 
 
+class AnswerFeedback(Base):
+    """Öğrencinin bir cevaba (ya da asistana genel olarak) verdiği geri bildirim.
+
+    Anonimdir; soru ve cevap metni kişisel veriler gizlenerek saklanır.
+    """
+
+    __tablename__ = "answer_feedback"
+
+    id = Column(Integer, primary_key=True, index=True)
+    rating = Column(String(10), nullable=False)  # 'iyi', 'kotu', 'genel'
+    reason = Column(String(30), nullable=True)  # 'yanlis', 'eksik', 'guncel_degil', 'anlasilmadi'
+    comment = Column(Text, nullable=True)
+    question = Column(Text, nullable=True)
+    answer = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
 class NightlyRun(Base):
     """Gece görevinin her çalıştırmasının raporu (yönetici ekranında gösterilir)."""
 
