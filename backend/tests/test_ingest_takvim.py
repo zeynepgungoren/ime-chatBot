@@ -219,3 +219,33 @@ def test_older_takvim_does_not_replace_active_one():
     assert is_older_than_active(db_with(no_date), None, "2025-2026")
     assert not is_older_than_active(db_with(no_date), None, "2026-2027")
     assert not is_older_than_active(db_with(None), date(2025, 1, 1), "2024-2025")  # kayıtlı takvim yok
+
+
+def test_fetch_application_form_takes_only_the_form(monkeypatch):
+    """Fakülte sayfasından yalnızca başvuru formu alınır; yönerge, takvim, karar alınmaz."""
+    from bs4 import BeautifulSoup
+
+    import app.services.ingest.takvim as ingest
+
+    html = """<main>
+      <a href="https://x/uploads/takvim.pdf">İşletmede Mesleki Eğitim (İME) Takvimi</a>
+      <a href="https://x/uploads/1761205886840.docx">İşletmede Mesleki Eğitim (İME) Başvuru Formu</a>
+      <a href="https://x/uploads/yonerge.pdf">İşletmede Mesleki Eğitim (İME) Yönergesi</a>
+    </main>"""
+    monkeypatch.setattr(ingest, "fetch_html", lambda _c, _u: BeautifulSoup(html, "html.parser"))
+    form = ingest.fetch_application_form(None)
+    assert form == {
+        "name": "İME Başvuru Formu",
+        "file_path": "https://x/uploads/1761205886840.docx",
+        "file_format": "DOCX",
+        "keywords": "başvuru form, basvuru form",
+    }
+
+
+def test_fetch_application_form_none_when_missing(monkeypatch):
+    from bs4 import BeautifulSoup
+
+    import app.services.ingest.takvim as ingest
+
+    monkeypatch.setattr(ingest, "fetch_html", lambda _c, _u: BeautifulSoup("<a href='/a.pdf'>Yönerge</a>", "html.parser"))
+    assert ingest.fetch_application_form(None) is None

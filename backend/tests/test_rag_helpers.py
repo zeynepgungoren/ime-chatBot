@@ -92,6 +92,8 @@ def test_find_matching_templates_only_when_template_is_requested():
                         keywords="poster, sunum, jüri, görsel, şablon"),
         SimpleNamespace(id=3, name="Mühendislik Fakültesi Anlaşmalı Kuruluşlar", file_path="a",
                         file_format="LINK", keywords="anlaşmalı, şirketler, firmalar"),
+        SimpleNamespace(id=4, name="İME Başvuru Formu", file_path="f.docx",
+                        file_format="DOCX", keywords="başvuru form, basvuru form"),
     ]
     db = SimpleNamespace(query=lambda _model: SimpleNamespace(all=lambda: templates))
 
@@ -103,6 +105,10 @@ def test_find_matching_templates_only_when_template_is_requested():
     assert names("Final raporu şablonu nerede?") == ["Örnek Final Raporu Şablonu"]
     assert names("Poster için örnek var mı?") == ["Örnek Final Poster Şablonu"]
     assert names("Hangi firmalarda İME yapabilirim?") == ["Mühendislik Fakültesi Anlaşmalı Kuruluşlar"]
+    # Başvuru formu, şablon istenmese de form geçen her soruda gösterilir
+    assert names("Başvuru formunu ne zamana teslim etmeliyim?") == ["İME Başvuru Formu"]
+    assert names("başvuru formu") == ["İME Başvuru Formu"]
+    assert names("İME başvurusu için AGNO şartı nedir?") == []
 
 
 def test_commission_answers_only_for_the_same_question(monkeypatch):
@@ -130,3 +136,55 @@ def test_commission_answers_only_for_the_same_question(monkeypatch):
 
     monkeypatch.setattr(rs, "find_same_questions", down)  # karar verilemezse kullanılmaz
     assert rs.find_commission_answers(None, [0.0], "Yurt dışında İME yapabilir miyim?") == []
+
+
+# ------------------------------------------------------------ karma arama
+
+
+def test_keyword_query_uses_prefixes_and_drops_stopwords():
+    from app.services.rag_service import keyword_query
+
+    assert keyword_query("İME başvuru formunu ne zaman teslim etmeliyim?") == "başvu:* | formu:* | tesli:* | etmel:*"
+    # Türkçe büyük harfler doğru küçülür (I -> ı, İ -> i)
+    assert keyword_query("ŞARTLARI İŞLETME") == "şartl:* | işlet:*"
+
+
+def test_keyword_query_empty_when_only_stopwords():
+    from app.services.rag_service import keyword_query
+
+    assert keyword_query("ne zaman mı?") is None
+
+
+def test_keyword_query_cannot_inject_tsquery_syntax():
+    from app.services.rag_service import keyword_query
+
+    assert keyword_query("form' & !(teslim) | :*") == "form:* | tesli:*"
+
+
+def test_fuse_rankings_prefers_items_found_by_both():
+    from app.services.rag_service import fuse_rankings
+
+    by_meaning = [1, 2, 3]
+    by_keyword = [3, 4]
+    order = fuse_rankings(by_meaning, by_keyword)
+    assert order[0] == 3  # iki aramada da çıkan öne geçer
+    assert set(order) == {1, 2, 3, 4}
+
+
+def test_split_questions():
+    from app.services.rag_service import split_questions
+
+    assert split_questions("Başvuru ne zaman?\n- Şablon nerede?\n") == ["Başvuru ne zaman?", "Şablon nerede?"]
+    assert split_questions("AGNO kaç?") == ["AGNO kaç?"]
+
+
+def test_multi_part_question_gets_chunks_from_each_part(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import rag_service as rs
+
+    found = {"A?": [SimpleNamespace(id=i) for i in (1, 2, 3)], "B?": [SimpleNamespace(id=i) for i in (9, 2, 8)]}
+    monkeypatch.setattr(rs, "retrieve_relevant_chunks", lambda db, q, **kw: found[q])
+    ids = [c.id for c in rs.retrieve_for_question(None, "A?\nB?", [0.0])]
+    assert ids[:2] == [1, 9]  # her sorunun en iyi parçası başta
+    assert ids == [1, 9, 2, 3, 8]

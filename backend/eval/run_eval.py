@@ -21,7 +21,7 @@ import groq
 import yaml
 
 from app.core.database import SessionLocal
-from app.services.rag_service import answer_question, condense_question
+from app.services.rag_service import answer_question, rewrite_question
 
 QUESTIONS_FILE = Path(__file__).with_name("questions.yaml")
 NO_ANSWER_MARKER = "hüküm bulunmamaktadır"
@@ -119,7 +119,7 @@ def _ask_with_retry(db, case: dict, wait_daily: bool) -> tuple[str, dict]:
     while True:
         try:
             # Takip sorusu: API'deki gibi önce bağımsız soruya çevrilir
-            question = condense_question(case["question"], case.get("history", []))
+            question = rewrite_question(case["question"], case.get("history", []))
             return question, answer_question(db, question)
         except groq.RateLimitError as exc:
             daily = "per day" in exc.message

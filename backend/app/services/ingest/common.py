@@ -11,6 +11,8 @@ from app.models.document import Document, DocumentChunk
 from app.services.llm import get_embedding_model
 
 IME_PAGE_URL = "https://ceng.balikesir.edu.tr/isletmede-mesleki-egitim"
+# Mühendislik Fakültesi İME sayfası: buradan yalnızca İME başvuru formu alınır
+MF_IME_PAGE_URL = "https://mf.balikesir.edu.tr/isletmede-mesleki-egitim"
 HTTP_HEADERS = {"User-Agent": "BAUN-CENG-IME-Asistani/1.0"}
 
 

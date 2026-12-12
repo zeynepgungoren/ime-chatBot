@@ -15,13 +15,19 @@ from app.core.text import tr_lower
 from app.models.document import Document, Template
 from app.services.ingest.common import (
     IME_PAGE_URL,
+    MF_IME_PAGE_URL,
     download_pdf,
     find_active_document,
     http_client,
     pdf_text,
     save_document_version,
 )
-from app.services.rag_service import DUYURULAR_URL, PAGE_LINK_RULES
+from app.services.rag_service import (
+    APPLICATION_FORM_KEYWORDS,
+    APPLICATION_FORM_NAME,
+    DUYURULAR_URL,
+    PAGE_LINK_RULES,
+)
 
 # Takvim duyurusu için taranacak en fazla duyuru listesi sayfası. Bir sayfada ~12
 # duyuru (~2,5 ay) var; takvim Kasım'da yayımlanıp Haziran'a kadar kullanıldığı için
@@ -200,6 +206,29 @@ def fetch_template_links(client: httpx.Client) -> list[dict]:
     return templates_found
 
 
+def fetch_application_form(client: httpx.Client) -> dict | None:
+    """Mühendislik Fakültesi İME sayfasındaki İME başvuru formu bağlantısı.
+
+    Sayfadaki öteki belgeler (yönerge, takvim, kurul kararı) alınmaz: yönerge ve
+    takvim bölüm sayfasından gelir. Bulunamazsa None.
+    """
+    soup = fetch_html(client, MF_IME_PAGE_URL)
+    for link in soup.find_all("a", href=True):
+        text = tr_lower(" ".join(link.get_text(" ", strip=True).split()))
+        if "başvuru formu" not in text:
+            continue
+        href = str(link.get("href") or "")
+        path = urlparse(href).path.lower()
+        ext = next((f.lstrip(".").upper() for f in (".docx", ".doc", ".pdf") if path.endswith(f)), "LINK")
+        return {
+            "name": APPLICATION_FORM_NAME,
+            "file_path": urljoin(MF_IME_PAGE_URL, href),
+            "file_format": ext,
+            "keywords": APPLICATION_FORM_KEYWORDS,
+        }
+    return None
+
+
 _TR_MONTHS = "Ocak|Şubat|Mart|Nisan|Mayıs|Haziran|Temmuz|Ağustos|Eylül|Ekim|Kasım|Aralık"
 # Tek başına tarih olan satır: "04 Aralık 2026", "08 Şubat - 09 Haziran 2027", "( 22.10.2026 )"
 DATE_LINE_RE = re.compile(
@@ -370,6 +399,13 @@ def ingest_all(force: bool = False) -> dict[str, str]:
 
         print("2. İME sayfasında şablon belgeler taranıyor...")
         templates_found = fetch_template_links(client)
+        form: dict | None = None
+        form_unreachable = False
+        try:
+            form = fetch_application_form(client)
+        except httpx.HTTPError as exc:
+            print(f"UYARI: Fakülte İME sayfasına ulaşılamadı ({exc}); kayıtlı başvuru formu korunuyor.")
+            form_unreachable = True
 
     db: Session = SessionLocal()
     try:
@@ -423,6 +459,19 @@ def ingest_all(force: bool = False) -> dict[str, str]:
 
         def _key(name, path, fmt) -> tuple[str, str, str]:
             return (str(name), str(path), str(fmt))
+
+        if form_unreachable:
+            saved = db.query(Template).filter(Template.name == APPLICATION_FORM_NAME).first()
+            form = (
+                {"name": saved.name, "file_path": saved.file_path, "file_format": saved.file_format,
+                 "keywords": saved.keywords}
+                if saved
+                else None
+            )
+        if form and templates_found:
+            templates_found.append(form)
+        elif not form:
+            print("UYARI: Fakülte İME sayfasında başvuru formu bulunamadı.")
 
         current = {_key(t.name, t.file_path, t.file_format) for t in db.query(Template)}
         found = {_key(t["name"], t["file_path"], t["file_format"]) for t in templates_found}

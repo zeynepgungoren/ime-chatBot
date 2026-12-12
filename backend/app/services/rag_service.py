@@ -2,6 +2,7 @@ import logging
 import re
 from datetime import date
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session, contains_eager
 
 from app.core.text import tr_lower
@@ -76,53 +77,158 @@ def is_no_answer(answer: str, sources: list[str]) -> bool:
     return not sources and NO_ANSWER_MARKER in tr_lower(answer)
 
 
-CONDENSE_PROMPT = """Bir öğrenci İME (İşletmede Mesleki Eğitim) asistanıyla konuşuyor.
-Sana önceki konuşma ve öğrencinin SON SORUSU verilecek.
-Son soru önceki konuşmaya dayanıyorsa ("peki ...?", "bunu aşarsam?", "ya ikinci öğretimde?"),
-onu önceki konuşmaya bakmadan da anlaşılacak, tek başına eksiksiz bir soruya çevir.
-Son soru zaten tek başına anlaşılıyorsa veya yeni bir konuysa onu AYNEN yaz.
-Soruyu cevaplama, yeni bilgi veya ayrıntı ekleme. Yalnızca soruyu yaz."""
+REWRITE_PROMPT = """Bir öğrenci İME (İşletmede Mesleki Eğitim) asistanına soru soruyor.
+Görevin öğrencinin SON SORUSUNU, resmi belgelerde aranabilecek düzgün bir soruya çevirmek:
+- Yazım ve klavye hatalarını düzelt ("ne zmana teslm etmeleyim" -> "ne zamana teslim etmeliyim").
+- Son soru önceki konuşmaya dayanıyorsa ("peki ...?", "bunu aşarsam?", "ya ikinci öğretimde?"),
+  onu önceki konuşmaya bakmadan da anlaşılacak, tek başına eksiksiz bir soruya çevir.
+- Yalnızca bir iki kelimeden oluşuyorsa ("kontenjan", "başvuru formu") onu İME hakkında
+  açık bir soruya çevir ("İME kontenjanı kaç kişidir?", "İME başvuru formu nedir, nereden
+  alınır ve ne zaman teslim edilir?").
+- Öğrenci yer belirtmeden "gelebilir miyim", "uğrayabilir miyim", "görüşebilir miyim" diyorsa
+  bölüme, İME Komisyonu'na veya danışmana yüz yüze gelmeyi kastediyor (işletmeye "gidilir");
+  özellikle önceki cevap "İME Komisyonu ile iletişime geçin" dediyse. Soruyu buna göre aç
+  ("salı gelebilir miyim" -> "İME Komisyonu/danışmanı ile görüşmek için salı günü bölüme
+  gelebilir miyim?"). Yer belirtilmişse ("okula", "işletmeye") ona dokunma.
+- Birden fazla soru sorulmuşsa hepsini koru ve her birini AYRI SATIRA yaz.
+- Soru zaten düzgün ve tek başına anlaşılıyorsa AYNEN yaz.
+Soruyu cevaplama; öğrencinin sormadığı bilgi, tarih veya ayrıntı ekleme. Yalnızca soruyu yaz."""
 
 MAX_HISTORY_TURNS = 3
 MAX_HISTORY_ANSWER_CHARS = 400  # Geçmişteki cevaplar kırpılır (token tasarrufu)
 
 
-def condense_question(question: str, history: list[dict]) -> str:
-    """Takip sorusunu sohbet geçmişini kullanarak bağımsız bir soruya çevirir.
+def rewrite_question(question: str, history: list[dict]) -> str:
+    """Soruyu aramadan önce düzeltir: yazım hataları, takip soruları ("peki Makine'de?")
+    ve tek kelimelik sorular ("kontenjan") bağımsız, açık bir soruya çevrilir.
 
     history: [{"question": ..., "answer": ...}, ...] (eskiden yeniye).
-    Geçmiş yoksa dil modeli çağrılmaz, soru aynen döner.
+    Dil modeli hatası çağırana iletilir (kota dolduysa cevap da üretilemez).
     """
     turns = history[-MAX_HISTORY_TURNS:]
-    if not turns:
-        return question
     convo = "\n".join(
         f"Öğrenci: {t['question']}\nAsistan: {t['answer'][:MAX_HISTORY_ANSWER_CHARS]}"
         for t in turns
     )
-    condensed = complete(
-        CONDENSE_PROMPT, f"ÖNCEKİ KONUŞMA:\n{convo}\n\nSON SORU: {question}"
-    ).strip('"“”')
+    prompt = f"ÖNCEKİ KONUŞMA:\n{convo}\n\nSON SORU: {question}" if convo else f"SON SORU: {question}"
+    rewritten = complete(REWRITE_PROMPT, prompt).strip().strip('"“”')
     # Model boş veya aşırı uzun bir şey döndürürse orijinal soruyla devam et
-    return condensed if 0 < len(condensed) <= 500 else question
+    return rewritten if 0 < len(rewritten) <= 500 else question
 
 
-def retrieve_relevant_chunks(
-    db: Session, query: str, top_k: int = RETRIEVAL_TOP_K, query_vec: list[float] | None = None
-) -> list[DocumentChunk]:
-    if query_vec is None:
-        query_vec = embed_query(query)
+# ------------------------------------------------------------------ arama
+# İki arama birleştirilir: anlam benzerliği (embedding) eş anlamlı ifadeleri bulur,
+# kelime araması ise tarih, madde ve terim gibi tam eşleşmeleri ("başvuru formu",
+# "kontenjan"). Sıralamalar Reciprocal Rank Fusion ile birleştirilir.
 
+SEARCH_CANDIDATES = 20  # Her aramadan alınan aday sayısı
+RRF_K = 60
+# Türkçe eklemeli bir dil: kelimenin ilk 5 harfi kök yerine iyi çalışır
+# ("formunu" / "formu" -> "formu", "teslim"/"teslimi" -> "tesli")
+KEYWORD_PREFIX_LEN = 5
+KEYWORD_STOPWORDS = {
+    "ime", "ile", "için", "icin", "ama", "fakat", "veya", "ya", "da", "de", "ki", "mi", "mı",
+    "mu", "mü", "ne", "neler", "nedir", "nasıl", "nasil", "kaç", "kac", "hangi", "var", "yok",
+    "bir", "bu", "şu", "o", "ben", "benim", "bana", "sen", "siz", "biz", "olan", "olarak",
+    "gibi", "daha", "çok", "en", "her", "mıyım", "miyim", "muyum", "müyüm", "mısın", "misin",
+    "nerede", "nerde", "zaman", "acaba", "lütfen", "ve", "olur", "olabilir",
+}  # fmt: skip
+
+
+def keyword_query(text: str) -> str | None:
+    """Soru metninden Postgres tsquery ifadesi: anlamlı kelimelerin ön ekleri, VEYA ile.
+
+    Kelimeler yalnızca harf/rakamdan oluştuğu için ifade sözdizimi hatası veremez.
+    """
+    prefixes: list[str] = []
+    for word in re.findall(r"\w+", tr_lower(text)):
+        if len(word) < 3 or word in KEYWORD_STOPWORDS or word.isdigit() and len(word) < 4:
+            continue
+        prefix = word[:KEYWORD_PREFIX_LEN]
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    return " | ".join(f"{p}:*" for p in prefixes) or None
+
+
+def fuse_rankings(*rankings: list[int], k: int = RRF_K) -> list[int]:
+    """Reciprocal Rank Fusion: birden çok sıralamadaki id'leri tek sıraya dizer."""
+    scores: dict[int, float] = {}
+    for ranking in rankings:
+        for rank, item_id in enumerate(ranking):
+            scores[item_id] = scores.get(item_id, 0.0) + 1.0 / (k + rank + 1)
+    return sorted(scores, key=lambda i: -scores[i])
+
+
+def _chunk_tsvector():
+    # Postgres büyük I/İ'yi Türkçeye göre küçültmez ("ŞARTLARI" -> "şartlari"); önce çevrilir
+    return func.to_tsvector("simple", func.lower(func.translate(DocumentChunk.content, "Iİ", "ıi")))
+
+
+def _active_chunks(db: Session):
     return (
         db.query(DocumentChunk)
         .join(DocumentChunk.document)
         # Kaynak adı için her parçanın belgesi gerekir; ayrı sorgu yerine aynı sorguda
         .options(contains_eager(DocumentChunk.document))
         .filter(Document.is_active.is_(True))
+    )
+
+
+def retrieve_relevant_chunks(
+    db: Session, query: str, top_k: int = RETRIEVAL_TOP_K, query_vec: list[float] | None = None
+) -> list[DocumentChunk]:
+    """Soruya en ilgili belge parçaları: anlam ve kelime aramasının birleşimi."""
+    if query_vec is None:
+        query_vec = embed_query(query)
+
+    by_meaning = (
+        _active_chunks(db)
         .order_by(DocumentChunk.embedding.cosine_distance(query_vec))
-        .limit(top_k)
+        .limit(SEARCH_CANDIDATES)
         .all()
     )
+    by_keyword: list[DocumentChunk] = []
+    tsquery_text = keyword_query(query)
+    if tsquery_text:
+        tsv = _chunk_tsvector()
+        tsq = func.to_tsquery("simple", tsquery_text)
+        by_keyword = (
+            _active_chunks(db)
+            .filter(tsv.op("@@")(tsq))
+            .order_by(func.ts_rank_cd(tsv, tsq).desc())
+            .limit(SEARCH_CANDIDATES)
+            .all()
+        )
+
+    chunks = {c.id: c for c in by_meaning + by_keyword}
+    order = fuse_rankings([c.id for c in by_meaning], [c.id for c in by_keyword])
+    return [chunks[i] for i in order[:top_k]]
+
+
+MAX_QUESTION_PARTS = 3
+MULTI_PART_TOP_K = RETRIEVAL_TOP_K + 2  # Birden çok soruda her birine yer kalsın
+
+
+def split_questions(question: str) -> list[str]:
+    """Düzeltilmiş sorudaki ayrı soruları (her biri ayrı satırda) döndürür."""
+    parts = [line.strip(" -•\t") for line in question.splitlines()]
+    return [p for p in parts if p][:MAX_QUESTION_PARTS] or [question]
+
+
+def retrieve_for_question(db: Session, question: str, query_vec: list[float]) -> list[DocumentChunk]:
+    """Birden çok soru tek mesajdaysa ("başvuru ne zaman, şablon nerede?") her biri
+    ayrı aranır ve sonuçlar sırayla birleştirilir; aksi hâlde bir konunun parçaları
+    ötekini bağlamdan tamamen dışarıda bırakabiliyor."""
+    parts = split_questions(question)
+    if len(parts) == 1:
+        return retrieve_relevant_chunks(db, question, query_vec=query_vec)
+    per_part = [retrieve_relevant_chunks(db, p) for p in parts]
+    merged: dict[int, DocumentChunk] = {}
+    for rank in range(RETRIEVAL_TOP_K):
+        for chunks in per_part:
+            if rank < len(chunks) and len(merged) < MULTI_PART_TOP_K:
+                merged.setdefault(chunks[rank].id, chunks[rank])
+    return list(merged.values())
 
 
 def _keyword_in_query(keyword: str, query_lower: str) -> bool:
@@ -156,6 +262,13 @@ PAGE_LINK_RULES = [
 ]
 _PAGE_LINK_NAMES = {name for _, name, _ in PAGE_LINK_RULES}
 
+# İME başvuru formu (Mühendislik Fakültesi İME sayfasından). "Başvuru formu" geçen her
+# soruda gösterilir; "ne zaman teslim edilir?" diyen öğrenci de formu doldurmak zorunda.
+APPLICATION_FORM_NAME = "İME Başvuru Formu"
+APPLICATION_FORM_KEYWORDS = "başvuru form, basvuru form"
+# Şablon isteği kelimesi aranmadan, anahtar kelimesi geçince gösterilenler
+ALWAYS_SHOWN_TEMPLATES = _PAGE_LINK_NAMES | {APPLICATION_FORM_NAME}
+
 
 def find_matching_templates(db: Session, query: str) -> list[dict]:
     """Soruyla en çok anahtar kelimesi eşleşen şablon(lar)ı döndürür."""
@@ -164,7 +277,7 @@ def find_matching_templates(db: Session, query: str) -> list[dict]:
     scored: list[tuple[int, Template]] = []
 
     for tpl in db.query(Template).all():
-        if not asks_for_template and str(tpl.name) not in _PAGE_LINK_NAMES:
+        if not asks_for_template and str(tpl.name) not in ALWAYS_SHOWN_TEMPLATES:
             continue
         keywords = {
             tr_lower(k.strip()) for k in (tpl.keywords or "").split(",") if k.strip()
@@ -405,7 +518,7 @@ def answer_question(
     kapatılır."""
     if query_vec is None:
         query_vec = embed_query(question)
-    chunks = retrieve_relevant_chunks(db, question, query_vec=query_vec)
+    chunks = retrieve_for_question(db, question, query_vec)
     commission_items = find_commission_answers(db, query_vec, question) if include_commission else []
     document_links = active_document_links(db)
     # Kartlar: istenen yönerge/takvim PDF'i önce, sonra eşleşen şablonlar

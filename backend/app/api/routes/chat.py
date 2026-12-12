@@ -16,10 +16,10 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.services.faq_service import list_faq, log_question, suggest_faq
 from app.services.forward_service import forward_token
 from app.services.rag_service import (
-    condense_question,
     embed_query,
     generate_chat_response,
     is_no_answer,
+    rewrite_question,
 )
 
 logger = logging.getLogger("uvicorn.error")
@@ -97,10 +97,10 @@ def _answer_chat(
 ):
     query_vec: list[float] | None = None
     try:
-        # "Peki Makine'de?" gibi takip sorularını geçmişe bakarak bağımsız soruya
-        # çevir; arama, cevap ve kayıt bu hâliyle yapılır (geçmiş yoksa çağrı yok)
+        # Soru aramadan önce düzeltilir: yazım hataları, "Peki Makine'de?" gibi takip
+        # soruları ve tek kelimelik sorular; arama, cevap ve kayıt bu hâliyle yapılır
         history = [t.model_dump() for t in payload.history]
-        question = condense_question(question, history)
+        question = rewrite_question(question, history)
         query_vec = embed_query(question)
         result = generate_chat_response(db, question, query_vec=query_vec)
     except groq.APIError as exc:
