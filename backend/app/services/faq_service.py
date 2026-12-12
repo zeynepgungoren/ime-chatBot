@@ -104,46 +104,46 @@ def is_publishable(answer: str, sources: list[str], templates: list[dict]) -> bo
 # SSS konuları, öğrencinin İME sürecindeki sırasıyla (arayüz bu sırayla gösterir).
 # Kategori, cevabın kaynağına (yönerge, takvim, duyuru) göre değil sorunun konusuna
 # göre belirlenir: öğrenci "takvim belgesi"ni değil "başvuru tarihini" arar.
-CATEGORY_GENERAL = "Genel Bilgiler"
+CATEGORY_OTHER = "Diğer"
+# SSS'deki başlıklar, gösterim sırasıyla (arayüzdeki app.js CATEGORIES ile aynı)
 CATEGORIES = [
-    CATEGORY_GENERAL,
-    "Başvuru ve Kontenjan",
     "Takvim ve Tarihler",
-    "İşletme",
-    "Devam ve İzin",
-    "Sigorta ve Ücret",
+    "Başvuru ve Kontenjan",
     "Rapor, Sunum ve Değerlendirme",
     "Belgeler ve Formlar",
+    CATEGORY_OTHER,
 ]
 
 # Sıra önemlidir: ilk eşleşen kural kazanır. Kelimeler kelime başında aranır
 # ("rapor" -> "raporu", "raporlar"). Tarih soran her soru (başvuru, poster sunumu
-# dahil) önce "Takvim ve Tarihler"e girer; "raporlu" devamsızlıktır, "rapor" değil.
+# dahil) önce "Takvim ve Tarihler"e girer. Devamsızlık, sigorta/ücret ve işletme
+# soruları ayrı başlık değildir ("Diğer"); kuralları yine de baştadır, yoksa
+# "raporlu" devamsızlık sorusu "Rapor"a, "devamsızlık yapabilir miyim" "Başvuru"ya düşer.
 CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("Takvim ve Tarihler", ("ne zaman", "tarih", "takvim", "son gün", "en geç", "hangi dönem",
                             "hangi yarıyıl", "hangi ay", "başlıyor", "başlar", "bitiyor", "biter")),
-    ("Devam ve İzin", ("devamsız", "devam zorunlu", "izin", "raporlu", "raporsuz", "sağlık raporu",
-                       "doktor raporu", "mazeret", "hastalan", "gitmedim", "gidemedim", "gitmezsem")),
-    ("Sigorta ve Ücret", ("sigorta", "sgk", "maaş", "ücret", "ödeme", "ödüyor", "ödenir", "para",
-                          "iş kazası")),
+    (CATEGORY_OTHER, ("devamsız", "devam zorunlu", "izin", "raporlu", "raporsuz", "sağlık raporu",
+                      "doktor raporu", "mazeret", "hastalan", "gitmedim", "gidemedim", "gitmezsem")),
+    (CATEGORY_OTHER, ("sigorta", "sgk", "maaş", "ücret", "ödeme", "ödüyor", "ödenir", "para",
+                      "iş kazası")),
     ("Belgeler ve Formlar", ("şablon", "form", "dilekçe", "indir", "belge", "doküman", "bağlantı",
                              "link", "pdf", "nereden ulaş", "nereden bul")),
     ("Rapor, Sunum ve Değerlendirme", ("rapor", "poster", "sunum", "değerlendir", "not", "başarı",
                                        "başarısız", "geçme", "puan", "bitirme projesi", "defter")),
-    ("İşletme", ("işletme", "firma", "şirket", "anlaşmalı", "kuruluş", "kurum", "iş yeri", "işyeri",
-                 "mentor", "mentör", "yurt dışı", "yurtdışı")),
+    (CATEGORY_OTHER, ("işletme", "firma", "şirket", "anlaşmalı", "kuruluş", "kurum", "iş yeri",
+                      "işyeri", "mentor", "mentör", "yurt dışı", "yurtdışı")),
     ("Başvuru ve Kontenjan", ("başvur", "şart", "koşul", "agno", "ortalama", "kontenjan", "kimler",
                               "katılabil", "yapabil", "disiplin", "kaç kişi", "kaç öğrenci", "seçil")),
 ]
 
 
 def categorize(question: str) -> str:
-    """Sorunun konusuna göre SSS kategorisi; eşleşme yoksa "Genel Bilgiler"."""
+    """Sorunun konusuna göre SSS kategorisi; eşleşme yoksa "Diğer"."""
     text = tr_lower(question)
     for category, keywords in CATEGORY_RULES:
         if any(re.search(rf"(?<!\w){re.escape(k)}", text) for k in keywords):
             return category
-    return CATEGORY_GENERAL
+    return CATEGORY_OTHER
 
 
 def canonicalize_question(question: str, answer: str | None = None) -> str:

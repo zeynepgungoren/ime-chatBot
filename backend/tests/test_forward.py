@@ -95,7 +95,7 @@ def test_is_no_answer_and_category():
     assert is_no_answer(NO_ANSWER, [])
     assert not is_no_answer(NO_ANSWER, ["İME Uygulama Yönergesi, Madde 9"])
     assert not is_no_answer("AGNO en az 2.50 olmalıdır.", [])
-    assert categorize("Yaz okulunda İME yapılabilir mi?") == "Genel Bilgiler"
+    assert categorize("Yaz okulunda İME yapılabilir mi?") == "Diğer"
 
 
 # ---------------------------------------------------------------- /chat akışı
@@ -106,7 +106,7 @@ def client(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "anahtar")
     monkeypatch.setattr(chat, "embed_query", lambda q: [0.0] * 1024)
     monkeypatch.setattr(chat, "log_question", lambda *a, **kw: None)
-    monkeypatch.setattr(chat, "condense_question", lambda q, h: q)
+    monkeypatch.setattr(chat, "rewrite_question", lambda q, h: q)
     monkeypatch.setattr(chat, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
     monkeypatch.setattr(forward_routes, "forward_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
     # Danışman bildirimi gerçek veritabanına/SMTP'ye gitmesin
@@ -164,10 +164,13 @@ def test_forward_endpoint_validates_and_saves(client, monkeypatch):
     r = post()  # e-posta istenmeden iletilir
     assert r.status_code == 201 and "iletildi" in r.json()["detail"]
     assert r.json()["id"] == 7
-    assert "e-posta" not in r.json()["detail"]
+    # E-postasız: cevap yalnızca SSS'de yayımlanabilir; kişisel cevap için e-posta gerekir
+    assert "e-posta adresinize" not in r.json()["detail"]
+    assert "Sıkça Sorulan Sorular'da yayımlanacak" in r.json()["detail"]
     assert post(email="  ").status_code == 201  # boş e-posta = e-postasız
     r = post(email="  ogrenci@ogr.balikesir.edu.tr ")
     assert r.status_code == 201 and "e-posta adresinize" in r.json()["detail"]
+    assert "yayımlanabilir" in r.json()["detail"]  # SSS'de yayımlanması kesin değil
     assert saved == [(question, None), (question, None), (question, "ogrenci@ogr.balikesir.edu.tr")]
     assert client.db.commits == 3
     # Her iletmeden sonra bekleyen bildirimler denenir (saat dışındaysa gönderilmez)
@@ -275,7 +278,7 @@ def test_answer_forward_publishes_faq_and_emails_student(monkeypatch):
 
     faq = fw.answer_forward(db, item, "Yaz okulunda İME yapılabilir mi?", "Hayır, yapılamaz.")
 
-    assert (faq.category, faq.is_manual, faq.is_approved) == ("Genel Bilgiler", True, True)
+    assert (faq.category, faq.is_manual, faq.is_approved) == ("Diğer", True, True)
     assert faq.reference_article == "İME Komisyonu cevabı"
     assert faq.question == "Yaz okulunda İME yapılabilir mi?"
     assert item.status == fw.STATUS_ANSWERED and item.faq_id == faq.id
@@ -300,7 +303,7 @@ def test_answer_forward_cleans_unedited_student_question(monkeypatch):
     monkeypatch.setattr(fw, "canonicalize_question", lambda q, a: "İME maaşını okul mu öder?")
     item = _pending(question="maaşı okul mu ödüyor")
     faq = fw.answer_forward(FakeSession(), item, "maaşı okul mu ödüyor", "Hayır.")
-    assert faq.question == "İME maaşını okul mu öder?" and faq.category == "Sigorta ve Ücret"
+    assert faq.question == "İME maaşını okul mu öder?" and faq.category == "Diğer"
 
     def down(q, a):
         raise RuntimeError("Groq yok")

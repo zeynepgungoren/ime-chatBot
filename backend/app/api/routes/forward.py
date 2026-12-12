@@ -58,8 +58,18 @@ def forward_question(
     # Danışmana bildirim: SMTP beklemesin diye cevap döndükten sonra; bildirim saati
     # dışındaysa gönderilmez, zamanlayıcı saat başlayınca toplu gönderir
     background_tasks.add_task(notify_advisor_pending, f"{request.base_url}admin")
-    detail = "Sorunuz İME danışmanına iletildi. Cevaplandığında Sıkça Sorulan Sorular'da yayımlanacak."
+    # Danışman cevabı ya SSS'de yayımlar (e-posta bırakıldıysa öğrenciye de gönderilir)
+    # ya da kişisel bir soruysa yalnızca e-postayla cevaplar
     if email:
-        detail += " Cevap ayrıca e-posta adresinize gönderilecek."
+        detail = (
+            "Sorunuz İME danışmanına iletildi. Cevap e-posta adresinize gönderilecek; "
+            "herkesi ilgilendiren bir soruysa Sıkça Sorulan Sorular'da da yayımlanabilir."
+        )
+    else:
+        detail = (
+            "Sorunuz İME danışmanına iletildi. Herkesi ilgilendiren bir soruysa cevabı "
+            "Sıkça Sorulan Sorular'da yayımlanacak. Size özel cevap verilebilmesi için "
+            "e-posta adresi bırakmanız gerekir."
+        )
     return {"detail": detail, "id": item.id}
 
