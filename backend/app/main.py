@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError
 
-from app.api.routes import admin, chat, forward, pages
+from app.api.routes import admin, calendar, chat, feedback, forward, pages
 from app.core import config
 from app.services.forward_service import advisor_notify_loop
 from app.services.nightly_service import nightly_loop
@@ -93,4 +93,6 @@ app.mount("/static", StaticFiles(directory=pages.STATIC_DIR), name="static")
 app.include_router(pages.router)
 app.include_router(chat.router)
 app.include_router(forward.router)
+app.include_router(feedback.router)
+app.include_router(calendar.router)
 app.include_router(admin.router)
