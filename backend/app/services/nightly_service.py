@@ -24,6 +24,7 @@ from app.core.database import SessionLocal
 from app.core.mailer import send_email, smtp_configured
 from app.models.document import NightlyRun
 from app.services.faq_service import rebuild_faq
+from app.services.ingest.sss import ingest_sss
 from app.services.ingest.takvim import ingest_all
 from app.services.ingest.yonerge import ingest_yonerge
 
@@ -32,6 +33,7 @@ logger = logging.getLogger("uvicorn.error")
 STEPS = [
     ("yonerge", ingest_yonerge),
     ("takvim_ve_sablonlar", ingest_all),
+    ("bolum_sss", ingest_sss),
     ("sss", rebuild_faq),
 ]
 

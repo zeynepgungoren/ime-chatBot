@@ -3,7 +3,7 @@
 Ayar okuyan her modül önce bunu içe aktarır (app.core.database de dahil), böylece
 API, gece görevi ve komut satırı betikleri aynı ayarlarla çalışır.
 
-ADMIN_TOKEN, SMTP_* ve ALERT_EMAIL_TO gibi değerler çalışma anında os.getenv ile
+SECRET_KEY, SMTP_* ve ALERT_EMAIL_TO gibi değerler çalışma anında os.getenv ile
 okunur (testler bunları değiştirebilir); burada yalnızca başlangıçta sabitlenen
 ayarlar tutulur.
 """

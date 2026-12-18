@@ -13,12 +13,19 @@ from app.api.deps import DbSession, client_ip
 from app.api.schemas import ChatRequest
 from app.core import config
 from app.core.rate_limit import SlidingWindowRateLimiter
-from app.services.faq_service import list_faq, log_question, suggest_faq
+from app.services.faq_service import (
+    faq_chat_response,
+    find_faq_answer,
+    list_faq,
+    log_question,
+    suggest_faq,
+)
 from app.services.forward_service import forward_token
 from app.services.rag_service import (
     embed_query,
     generate_chat_response,
     is_no_answer,
+    present_answer,
     rewrite_question,
 )
 
@@ -100,9 +107,8 @@ def _answer_chat(
         # Soru aramadan önce düzeltilir: yazım hataları, "Peki Makine'de?" gibi takip
         # soruları ve tek kelimelik sorular; arama, cevap ve kayıt bu hâliyle yapılır
         history = [t.model_dump() for t in payload.history]
-        question = rewrite_question(question, history)
-        query_vec = embed_query(question)
-        result = generate_chat_response(db, question, query_vec=query_vec)
+        result = _answer_from_faq_or_documents(db, question, history)
+        question, query_vec = result.pop("_question"), result.pop("_query_vec")
     except groq.APIError as exc:
         rate_limited = isinstance(exc, groq.RateLimitError)
         if rate_limited:
@@ -118,9 +124,38 @@ def _answer_chat(
     # Bot cevaplayamadıysa öğrenciye soruyu İME danışmanına iletme seçeneği sunulur.
     # Anahtar sorunun (bağımsız hâline) bağlıdır; /chat/forward yalnızca bunu kabul eder.
     token = forward_token(question) if is_no_answer(result["answer"], result["sources"]) else None
+    response = present_answer(result)
     if token:
-        result = {**result, "forward": {"question": question, "token": token}}
-    return result
+        response["forward"] = {"question": question, "token": token}
+    return response
+
+
+def _answer_from_faq_or_documents(db: Session, question: str, history: list[dict]) -> dict:
+    """Soru SSS'de yayımlanmış bir soruyla aynıysa cevap oradan verilir (cevap
+    üretilmez, hızlıdır); değilse belgelerden üretilir.
+
+    1. Takip sorusu değilse ve soru bir SSS sorusuyla yazım farkı dışında aynıysa
+       (büyük/küçük harf, noktalama) hiç dil modeli çağrılmaz.
+    2. Soru düzeltilir (yazım hatası, takip sorusu); düzeltilmiş soru SSS'de aynı
+       anlamdaki bir soruyla eşleşirse o cevap verilir (kısa bir dil modeli kararı).
+    3. Eşleşme yoksa cevap belgelerden üretilir.
+    Birden fazla soru içeren mesajlar SSS'de aranmaz (tek başlık hepsini cevaplamaz).
+    Dönen sözlükte kayıt için _question ve _query_vec de bulunur.
+    """
+    if not history:
+        raw_vec = embed_query(question)
+        item = find_faq_answer(db, question, raw_vec, use_llm=False)
+        if item is not None:
+            return {**faq_chat_response(db, item, question), "_question": question, "_query_vec": raw_vec}
+
+    question = rewrite_question(question, history)
+    query_vec = embed_query(question)
+    item = None if "\n" in question else find_faq_answer(db, question, query_vec)
+    if item is not None:
+        result = faq_chat_response(db, item, question)
+    else:
+        result = generate_chat_response(db, question, query_vec=query_vec)
+    return {**result, "_question": question, "_query_vec": query_vec}
 
 
 def llm_unavailable_response(

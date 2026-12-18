@@ -24,6 +24,7 @@ import hmac
 import logging
 import os
 import re
+import secrets
 import threading
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -59,19 +60,21 @@ def is_valid_email(email: str) -> bool:
     return len(email) <= 254 and _EMAIL_RE.match(email) is not None
 
 
-def _token_key() -> bytes | None:
-    admin_token = os.getenv("ADMIN_TOKEN", "")
-    if not admin_token:
-        return None  # Yönetici ekranı kapalıysa soruyu cevaplayacak kimse yok
-    return hashlib.sha256(f"ime-forward:{admin_token}".encode()).digest()
+# .env'de SECRET_KEY yoksa sunucu her açılışta rastgele bir anahtar kullanır; o zaman
+# yeniden başlatmadan önce gösterilen "danışmana ilet" düğmeleri geçersiz olur.
+_PROCESS_SECRET = secrets.token_bytes(32)
+
+
+def _token_key() -> bytes:
+    secret = os.getenv("SECRET_KEY", "")
+    base = secret.encode() if secret else _PROCESS_SECRET
+    return hashlib.sha256(b"ime-forward:" + base).digest()
 
 
 def forward_token(question: str) -> str | None:
-    """Sorunun iletilebilmesi için imzalı anahtar; yönetici ekranı kapalıysa None."""
-    key = _token_key()
-    if key is None:
-        return None
-    return hmac.new(key, question.encode(), hashlib.sha256).hexdigest()
+    """Sorunun iletilebilmesi için imzalı anahtar: öğrenci yalnızca botun
+    cevaplayamadığı soruyu, metnini değiştirmeden iletebilir."""
+    return hmac.new(_token_key(), question.encode(), hashlib.sha256).hexdigest()
 
 
 def verify_forward_token(question: str, token: str) -> bool:
@@ -196,11 +199,15 @@ def notify_advisor_pending(admin_url: str | None = None, now: datetime | None = 
 async def advisor_notify_loop() -> None:
     """Bildirim saatlerinde, bekleyen bildirimleri düzenli aralıkla gönderir (gece
     gelen sorular sabah saat başlayınca toplu gider)."""
+    # Döngüsel içe aktarmayı önlemek için burada (feedback_service bu modülü kullanır)
+    from app.services.feedback_service import notify_feedback_pending
+
     while True:
-        try:
-            await asyncio.to_thread(notify_advisor_pending)
-        except Exception:
-            logger.exception("Danışman bildirimi kontrolü başarısız")
+        for notify in (notify_advisor_pending, notify_feedback_pending):
+            try:
+                await asyncio.to_thread(notify)
+            except Exception:
+                logger.exception("Yönetici bildirimi kontrolü başarısız (%s)", notify.__name__)
         await asyncio.sleep(ADVISOR_NOTIFY_CHECK_SECONDS)
 
 

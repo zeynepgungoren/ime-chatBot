@@ -32,8 +32,8 @@ MAX_FEEDBACK_CHARS = 1000
 
 
 class FeedbackRequest(BaseModel):
-    # iyi/kotu: bir cevaba verilen oy; genel: asistan hakkında serbest geri bildirim
-    rating: Literal["iyi", "kotu", "genel"]
+    # hata: bir cevapta bildirilen hata; genel: asistan hakkında serbest geri bildirim
+    rating: Literal["hata", "genel"]
     reason: Literal["yanlis", "eksik", "guncel_degil", "anlasilmadi"] | None = None
     comment: str | None = Field(default=None, max_length=MAX_FEEDBACK_CHARS)
     question: str | None = Field(default=None, max_length=MAX_QUESTION_CHARS)
@@ -58,3 +58,49 @@ class ForwardAnswer(BaseModel):
     channel: Literal["sss", "eposta"] = "sss"
     # SSS'de gösterilecek soru metni (yalnızca sss için; kişisel ayrıntılar çıkarılabilir)
     question: str = Field(default="", max_length=MAX_QUESTION_CHARS)
+
+
+# ------------------------------------------------------- yönetici hesapları
+
+
+class AdminLogin(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AdminEmail(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class AdminSetPassword(BaseModel):
+    token: str = Field(min_length=10, max_length=128)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AdminChangePassword(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class AdminUserCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    name: str = Field(min_length=1, max_length=120)
+
+
+class AdminUserUpdate(BaseModel):
+    is_active: bool | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class AdminTotpCode(BaseModel):
+    code: str = Field(min_length=1, max_length=20)
+
+
+class AdminTotpLogin(BaseModel):
+    challenge: str = Field(min_length=10, max_length=128)
+    code: str = Field(min_length=1, max_length=20)
+
+
+class AdminTotpDisable(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=1, max_length=20)

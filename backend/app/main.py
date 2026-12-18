@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError
 
-from app.api.routes import admin, calendar, chat, feedback, forward, pages
+from app.api.routes import admin, admin_auth, calendar, chat, feedback, forward, pages
 from app.core import config
 from app.services.forward_service import advisor_notify_loop
 from app.services.nightly_service import nightly_loop
@@ -55,10 +55,16 @@ if config.ALLOWED_ORIGINS:
         allow_headers=["Content-Type", "X-Client-Id"],
     )
 
-# Arayüz yalnızca kendi dosyalarını ve kendi API'sini kullanır
+# Arayüz yalnızca kendi dosyalarını ve kendi API'sini kullanır. Tek istisna şablon
+# önizlemesi: Word/PowerPoint dosyaları Microsoft'un, Google Drive/Dokümanlar
+# bağlantıları Google'ın görüntüleyicisinde sayfa içinde gösterilir.
+PREVIEW_FRAME_SOURCES = (
+    "https://view.officeapps.live.com https://drive.google.com https://docs.google.com"
+)
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    f"connect-src 'self'; frame-src {PREVIEW_FRAME_SOURCES}; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
 
 
@@ -95,4 +101,5 @@ app.include_router(chat.router)
 app.include_router(forward.router)
 app.include_router(feedback.router)
 app.include_router(calendar.router)
+app.include_router(admin_auth.router)
 app.include_router(admin.router)

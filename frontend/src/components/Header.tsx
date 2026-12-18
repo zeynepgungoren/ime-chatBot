@@ -50,7 +50,7 @@ export function Header({ onOpenFaq, onOpenCalendar }: { onOpenFaq: () => void; o
         </div>
 
         <div className="flex items-center gap-2">
-          <button type="button" onClick={onOpenFaq} className={`${pill} xl:hidden`}>
+          <button type="button" onClick={onOpenFaq} className={`${pill} lg:hidden`}>
             <CircleHelp size={20} className="text-brand" aria-hidden="true" />
             SSS
           </button>
