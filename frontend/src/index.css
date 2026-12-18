@@ -28,6 +28,9 @@
   --hero-from: #eaf1ff;
   --hero-via: #f3f0ff;
   --hero-to: #fff1e2;
+  /* Grafik serileri (yönetici özeti): renk körlüğü denetiminden geçmiş çift */
+  --series-1: #257de0;
+  --series-2: #f47230;
   color-scheme: light;
 }
 
@@ -53,6 +56,8 @@
   --hero-from: #18203a;
   --hero-via: #1d1b30;
   --hero-to: #2a1f17;
+  --series-1: #338ced;
+  --series-2: #e76624;
   color-scheme: dark;
 }
 
@@ -111,6 +116,8 @@
   --color-warn-ink: var(--warn-ink);
   --color-ok: var(--ok);
   --color-danger: var(--danger);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
 }
 
 /* Yazı boyutu: bütün ölçüler rem olduğu için kök boyutu her şeyi büyütür */
@@ -175,6 +182,12 @@ html {
 :focus-visible {
   outline: 3px solid #f59e0b;
   outline-offset: 2px;
+}
+
+/* Odağı çevresindeki kutunun mavi çerçevesiyle (focus-within) gösterilen alanlar:
+   turuncu çizgi mavi çerçevenin üstüne ikinci bir çerçeve olarak binmesin */
+.focus-in-parent:focus-visible {
+  outline: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

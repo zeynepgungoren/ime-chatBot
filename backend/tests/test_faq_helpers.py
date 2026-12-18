@@ -7,6 +7,7 @@ from app.services.faq_service import (
     categorize,
     is_publishable,
     is_stale,
+    knowledge_fingerprint,
     mask_personal_data,
     normalize_question,
 )
@@ -96,21 +97,24 @@ class _FakeDb:
     def flush(self):
         pass
 
+    def commit(self):
+        pass
+
 
 def test_refresh_keeps_manual_answers(monkeypatch):
     import app.services.faq_service as faq
 
     manual = SimpleNamespace(
         is_manual=True, answer="Yönetici cevabı", source_document_ids=[1],
-        question="Soru A", question_embedding=[0.1],
+        question="Soru A", question_embedding=[0.1], kb_fingerprint=None, updated_at=None,
     )
     bot = SimpleNamespace(
         is_manual=False, answer="Eski bot cevabı", source_document_ids=[1],
-        question="Soru B", question_embedding=[0.2],
+        question="Soru B", question_embedding=[0.2], kb_fingerprint="fp", updated_at=None,
     )
     db = _FakeDb([manual, bot])
     asked = []
-    monkeypatch.setattr(faq, "current_state", lambda _db: ({2}, set()))  # belge 1 pasif
+    monkeypatch.setattr(faq, "current_state", lambda _db: ({2}, set(), "fp"))  # belge 1 pasif
     monkeypatch.setattr(faq, "answer_question", lambda _db, q, _v: asked.append(q) or {
         "answer": "Kaynak yok", "sources": [], "templates": [], "source_document_ids": [],
     })
@@ -122,7 +126,7 @@ def test_refresh_keeps_manual_answers(monkeypatch):
     assert manual.answer == "Yönetici cevabı" and manual not in db.deleted
     assert asked == ["Soru B"]
     assert db.deleted == [bot]
-    assert stats == {"refreshed": 0, "removed": 1, "needs_review": 1}
+    assert stats == {"refreshed": 0, "removed": 1, "deferred": 0, "needs_review": 1}
 
 
 def test_suggest_faq_filters_hidden_stale_and_far_items(monkeypatch):
@@ -132,7 +136,7 @@ def test_suggest_faq_filters_hidden_stale_and_far_items(monkeypatch):
         return SimpleNamespace(
             id=i, category="Takvim", question=f"Soru {i}", answer="Cevap", reference_article=None,
             ask_count=1, last_asked_at=None, updated_at=None, is_manual=manual,
-            source_document_ids=[99] if stale else [1],
+            source_document_ids=[99] if stale else [1], kb_fingerprint="fp",
         )
 
     # (başlık, kosinüs uzaklığı); veritabanı en yakından uzağa sıralı döndürür
@@ -158,7 +162,7 @@ def test_suggest_faq_filters_hidden_stale_and_far_items(monkeypatch):
             return rows
 
     db = SimpleNamespace(query=lambda *a: Query())
-    monkeypatch.setattr(faq, "current_state", lambda _db: ({1}, set()))
+    monkeypatch.setattr(faq, "current_state", lambda _db: ({1}, set(), "fp"))
 
     assert [s["id"] for s in faq.suggest_faq(db, [0.0])] == [1, 3]
     rows[:] = []
@@ -169,6 +173,54 @@ def test_is_stale_accepts_current_document_links():
     item = SimpleNamespace(source_document_ids=[], answer="Yönerge: https://x/yonerge-v2.pdf")
     assert not is_stale(item, {6}, {"https://x/yonerge-v2.pdf"})
     assert is_stale(item, {6}, {"https://x/yonerge-v1.pdf"})  # yönerge değişti
+
+
+def test_knowledge_fingerprint_changes_with_documents_and_templates():
+    tpl = [("Staj Raporu", "https://x/rapor.docx", "docx")]
+    base = knowledge_fingerprint({6, 7}, tpl)
+    assert knowledge_fingerprint({7, 6}, list(tpl)) == base  # sıra önemsiz
+    assert knowledge_fingerprint({6, 8}, tpl) != base  # yeni takvim sürümü
+    assert knowledge_fingerprint({6, 7}, tpl + [("Poster", "https://x/poster.pptx", "pptx")]) != base
+    assert knowledge_fingerprint({6, 7}, []) != base  # şablon kaldırıldı
+
+
+def test_is_stale_when_knowledge_base_changed_for_bot_answers_only():
+    bot = SimpleNamespace(is_manual=False, source_document_ids=[6], answer="Cevap", kb_fingerprint="eski")
+    manual = SimpleNamespace(is_manual=True, source_document_ids=[6], answer="Cevap", kb_fingerprint=None)
+    assert is_stale(bot, {6}, set(), "yeni")
+    assert not is_stale(bot, {6}, set(), "eski")
+    assert is_stale(SimpleNamespace(**{**vars(bot), "kb_fingerprint": None}), {6}, set(), "yeni")
+    assert not is_stale(manual, {6}, set(), "yeni")  # yönetici cevabı özetten etkilenmez
+
+
+def test_refresh_respects_budget_oldest_first(monkeypatch):
+    import app.services.faq_service as faq
+    from datetime import datetime
+
+    items = [
+        SimpleNamespace(
+            is_manual=False, answer="Eski", source_document_ids=[1], question=f"Soru {i}",
+            question_embedding=[0.1], kb_fingerprint="eski", updated_at=datetime(2026, 12, 1 + i),
+            reference_article=None, category=None,
+        )
+        for i in range(5)
+    ]
+    db = _FakeDb(list(reversed(items)))
+    asked = []
+    monkeypatch.setattr(faq, "MAX_REFRESH_PER_RUN", 2)
+    monkeypatch.setattr(faq, "current_state", lambda _db: ({1}, set(), "yeni"))
+    monkeypatch.setattr(faq, "is_publishable", lambda *a: True)
+    monkeypatch.setattr(faq, "answer_question", lambda _db, q, _v: asked.append(q) or {
+        "answer": "Yeni cevap", "sources": ["Yönerge"], "templates": [], "source_document_ids": [1],
+    })
+    stats = {"refreshed": 0, "removed": 0, "needs_review": 0}
+
+    faq._refresh_stale_items(db, stats)
+
+    assert asked == ["Soru 0", "Soru 1"]  # en eski iki cevap
+    assert items[0].kb_fingerprint == "yeni" and items[0].answer == "Yeni cevap"
+    assert items[4].kb_fingerprint == "eski"  # sonraki geceye kaldı
+    assert stats["deferred"] == 3 and stats["refreshed"] == 2
 
 
 def test_mask_personal_data_keeps_links():
@@ -237,3 +289,52 @@ def test_set_question_recategorizes(monkeypatch):
     fs.set_question(item, "İME sigortasını kim öder?")
     assert (item.question, item.question_embedding, item.category) == (
         "İME sigortasını kim öder?", [0.5], "Diğer")
+
+
+def test_cluster_new_logs_skips_log_deleted_during_run():
+    """Gece görevi sürerken silinen kayıt (StaleDataError) yalnızca atlanır."""
+    from sqlalchemy.orm.exc import StaleDataError
+
+    import app.services.faq_service as faq
+
+    logs = [SimpleNamespace(id=i, is_answered=False, clustered_at=None) for i in (1, 2, 3)]
+    events = []
+
+    class Savepoint:
+        def commit(self):
+            events.append("commit")
+
+        def rollback(self):
+            events.append("rollback")
+
+    class Query:
+        def filter(self, *a):
+            return self
+
+        def order_by(self, *a):
+            return self
+
+        def all(self):
+            return logs
+
+    class DB:
+        def query(self, *a):
+            return Query()
+
+        def begin_nested(self):  # SQLAlchemy kayıt noktası (SAVEPOINT)
+            return Savepoint()
+
+        def commit(self):
+            events.append("db-commit")
+
+        def flush(self):
+            # 2. kayıt bu arada silinmiş
+            if logs[1].clustered_at and "stale" not in events:
+                events.append("stale")
+                raise StaleDataError("0 were matched")
+
+    stats = {"processed_logs": 0}
+    faq._cluster_new_logs(DB(), stats)
+    assert stats["processed_logs"] == 2
+    # İşlenen her kayıt hemen kalıcı olarak kaydedilir
+    assert events == ["commit", "db-commit", "stale", "rollback", "commit", "db-commit"]

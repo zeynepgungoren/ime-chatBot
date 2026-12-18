@@ -72,17 +72,19 @@ class FakeSession:
 # ------------------------------------------------------------------ anahtar
 
 
-def test_forward_token_requires_admin_and_binds_question(monkeypatch):
-    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
-    assert fw.forward_token("Soru?") is None  # yönetici ekranı kapalı: iletme yok
-    assert not fw.verify_forward_token("Soru?", "x")
-
-    monkeypatch.setenv("ADMIN_TOKEN", "anahtar")
+def test_forward_token_binds_question_and_secret(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "anahtar")
     token = fw.forward_token("Soru?")
     assert token and fw.verify_forward_token("Soru?", token)
     assert not fw.verify_forward_token("Başka soru?", token)  # başka metin iletilemez
-    monkeypatch.setenv("ADMIN_TOKEN", "yeni-anahtar")
+    assert not fw.verify_forward_token("Soru?", "x")
+    monkeypatch.setenv("SECRET_KEY", "yeni-anahtar")
     assert not fw.verify_forward_token("Soru?", token)
+
+    # SECRET_KEY yoksa sunucu açılışında üretilen rastgele anahtar kullanılır
+    monkeypatch.delenv("SECRET_KEY")
+    token = fw.forward_token("Soru?")
+    assert fw.verify_forward_token("Soru?", token)
 
 
 def test_is_valid_email():
@@ -103,10 +105,11 @@ def test_is_no_answer_and_category():
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "anahtar")
+    monkeypatch.setenv("SECRET_KEY", "anahtar")
     monkeypatch.setattr(chat, "embed_query", lambda q: [0.0] * 1024)
     monkeypatch.setattr(chat, "log_question", lambda *a, **kw: None)
     monkeypatch.setattr(chat, "rewrite_question", lambda q, h: q)
+    monkeypatch.setattr(chat, "find_faq_answer", lambda *a, **kw: None)  # SSS'de eşleşme yok
     monkeypatch.setattr(chat, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
     monkeypatch.setattr(forward_routes, "forward_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
     # Danışman bildirimi gerçek veritabanına/SMTP'ye gitmesin
@@ -114,6 +117,8 @@ def client(monkeypatch):
     monkeypatch.setattr(deps, "failed_admin_logins", SlidingWindowRateLimiter([(600, 100)]))
     db = FakeSession()
     main.app.dependency_overrides[get_db] = lambda: db
+    # Yönetici uçları giriş yapmış yönetici olarak çağrılır (oturum: test_admin_auth.py)
+    main.app.dependency_overrides[deps.require_admin] = lambda: SimpleNamespace(id=1, name="Test")
     c = TestClient(main.app)
     c.db = db
     yield c
@@ -133,10 +138,6 @@ def test_chat_offers_forward_only_when_bot_cannot_answer(client, monkeypatch):
 
     _answer(monkeypatch, "AGNO en az 2.50 olmalıdır.", ["İME Uygulama Yönergesi, Madde 11(2)"])
     assert "forward" not in client.post("/chat", json={"question": "AGNO?"}).json()
-
-    monkeypatch.delenv("ADMIN_TOKEN")  # yönetici ekranı kapalı: soruyu cevaplayacak kimse yok
-    _answer(monkeypatch, NO_ANSWER, [])
-    assert "forward" not in client.post("/chat", json={"question": "Soru?"}).json()
 
 
 def test_forward_endpoint_validates_and_saves(client, monkeypatch):
@@ -198,7 +199,10 @@ MORNING = datetime(2026, 12, 14, 8, 0, tzinfo=IST)
 NIGHT = datetime(2026, 12, 13, 22, 30, tzinfo=IST)
 
 
-def test_notify_hours():
+def test_notify_hours(monkeypatch):
+    # .env'deki saatlerden bağımsız: 08:00-17:00
+    monkeypatch.setattr(fw.config, "ADVISOR_NOTIFY_START_HOUR", 8)
+    monkeypatch.setattr(fw.config, "ADVISOR_NOTIFY_END_HOUR", 17)
     assert fw.in_notify_hours(MORNING)
     assert fw.in_notify_hours(datetime(2026, 12, 14, 16, 59, tzinfo=IST))
     assert not fw.in_notify_hours(datetime(2026, 12, 14, 17, 0, tzinfo=IST))

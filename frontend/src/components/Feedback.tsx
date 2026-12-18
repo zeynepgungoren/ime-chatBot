@@ -1,4 +1,4 @@
-import { Check, Copy, ThumbsDown, ThumbsUp, Volume2 } from 'lucide-react'
+import { Check, Copy, Flag, Volume2 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { api, ApiError } from '../utils/api'
 import { speak, useSettings } from '../utils/settings'
@@ -11,13 +11,16 @@ const REASONS = [
 ] as const
 
 const iconBtn =
-  'inline-flex size-10 items-center justify-center rounded-xl border border-line-strong bg-surface text-body hover:border-brand hover:text-brand aria-pressed:border-brand aria-pressed:bg-brand aria-pressed:text-brand-ink'
+  'inline-flex size-10 items-center justify-center rounded-xl border border-line-strong bg-surface text-body hover:border-brand hover:text-brand'
+const textBtn =
+  'inline-flex h-10 items-center gap-1.5 rounded-xl border border-line-strong bg-surface px-3 text-sm font-medium text-body hover:border-brand hover:text-brand aria-expanded:border-brand aria-expanded:text-brand'
 
-/** Cevabın altındaki satır: işe yaradı mı (👍/👎), kopyala, sesli dinle.
- *  👎 seçilince neden ve isteğe bağlı açıklama sorulur. */
+/** Cevabın altındaki satır: kopyala, hata bildir, sesli dinle.
+ *  "Hata bildir" seçilince neden ve isteğe bağlı açıklama sorulur; bildirim soru ve
+ *  cevapla birlikte yöneticiye (panel ve e-posta) iletilir. */
 export function AnswerActions({ question, answer }: { question: string; answer: string }) {
   const { settings } = useSettings()
-  const [rating, setRating] = useState<'iyi' | 'kotu' | null>(null)
+  const [reportOpen, setReportOpen] = useState(false)
   const [reason, setReason] = useState<string | null>(null)
   const [comment, setComment] = useState('')
   const [status, setStatus] = useState<'idle' | 'sending' | 'sent'>('idle')
@@ -27,15 +30,20 @@ export function AnswerActions({ question, answer }: { question: string; answer: 
   const id = useId()
 
   useEffect(() => {
-    if (rating === 'kotu') formRef.current?.querySelector('button')?.focus()
-  }, [rating])
+    if (reportOpen) formRef.current?.querySelector('button')?.focus()
+  }, [reportOpen])
 
-  async function submit(r: 'iyi' | 'kotu') {
+  async function submit() {
+    if (!reason && !comment.trim()) {
+      setError('Lütfen bir neden seç ya da kısaca açıkla.')
+      return
+    }
     setStatus('sending')
     setError('')
     try {
-      await api.feedback({ rating: r, reason: r === 'kotu' ? reason : null, comment: comment.trim() || null, question, answer })
+      await api.feedback({ rating: 'hata', reason, comment: comment.trim() || null, question, answer })
       setStatus('sent')
+      setReportOpen(false)
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Gönderilemedi.')
       setStatus('idle')
@@ -55,42 +63,27 @@ export function AnswerActions({ question, answer }: { question: string; answer: 
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-wrap items-center gap-1.5 text-sm text-muted">
-        {status === 'sent' ? (
-          <span role="status" className="mr-1 inline-flex items-center gap-1.5 font-medium text-ok">
-            <Check size={16} aria-hidden="true" /> Geri bildirimin için teşekkürler.
-          </span>
-        ) : (
-          <>
-            <span className="mr-1">Bu cevap işine yaradı mı?</span>
-            <button
-              type="button"
-              className={iconBtn}
-              aria-label="Evet, işime yaradı"
-              aria-pressed={rating === 'iyi'}
-              disabled={status === 'sending'}
-              onClick={() => {
-                setRating('iyi')
-                submit('iyi')
-              }}
-            >
-              <ThumbsUp size={18} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={iconBtn}
-              aria-label="Hayır, işime yaramadı"
-              aria-pressed={rating === 'kotu'}
-              aria-expanded={rating === 'kotu'}
-              disabled={status === 'sending'}
-              onClick={() => setRating(rating === 'kotu' ? null : 'kotu')}
-            >
-              <ThumbsDown size={18} aria-hidden="true" />
-            </button>
-          </>
-        )}
-        <button type="button" className={iconBtn} aria-label={copied ? 'Kopyalandı' : 'Cevabı kopyala'} onClick={copy}>
+        <button type="button" className={iconBtn} aria-label={copied ? 'Kopyalandı' : 'Cevabı kopyala'} title="Kopyala" onClick={copy}>
           {copied ? <Check size={18} aria-hidden="true" /> : <Copy size={18} aria-hidden="true" />}
         </button>
+        {status === 'sent' ? (
+          <span role="status" className="ml-1 inline-flex items-center gap-1.5 font-medium text-ok">
+            <Check size={16} aria-hidden="true" /> Teşekkürler, hata bildirimin iletildi.
+          </span>
+        ) : (
+          <button
+            type="button"
+            className={textBtn}
+            aria-expanded={reportOpen}
+            onClick={() => {
+              setReportOpen(!reportOpen)
+              setError('')
+            }}
+          >
+            <Flag size={16} aria-hidden="true" />
+            Hata bildir
+          </button>
+        )}
         {settings.readAloud && (
           <button type="button" className={iconBtn} aria-label="Cevabı sesli dinle" onClick={() => speak(answer)}>
             <Volume2 size={18} aria-hidden="true" />
@@ -98,10 +91,10 @@ export function AnswerActions({ question, answer }: { question: string; answer: 
         )}
       </div>
 
-      {rating === 'kotu' && status !== 'sent' && (
+      {reportOpen && status !== 'sent' && (
         <div ref={formRef} className="flex max-w-xl flex-col gap-3 rounded-2xl border border-brand-line bg-surface p-4 shadow-sm">
           <span id={`${id}-t`} className="text-[15px] font-bold text-ink">
-            Neyi düzeltelim?
+            Bu cevapta ne hatalı?
           </span>
           <div role="group" aria-labelledby={`${id}-t`} className="flex flex-wrap gap-2">
             {REASONS.map((r) => (
@@ -125,19 +118,20 @@ export function AnswerActions({ question, answer }: { question: string; answer: 
             maxLength={1000}
             value={comment}
             onChange={(e) => setComment(e.target.value)}
-            placeholder="İstersen kısaca açıkla (isteğe bağlı)"
+            placeholder="Doğrusu ne olmalı? Kısaca açıkla (isteğe bağlı)"
             className="resize-none rounded-xl border border-line-strong bg-surface px-3 py-2.5 text-base text-ink"
           />
+          <p className="m-0 text-[13px] text-muted">Bildirimin soru ve cevapla birlikte İME Komisyonu'na iletilir. Kişisel bilgi yazma.</p>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               disabled={status === 'sending'}
-              onClick={() => submit('kotu')}
+              onClick={submit}
               className="h-11 rounded-xl bg-brand px-5 text-sm font-semibold text-brand-ink disabled:opacity-60"
             >
               {status === 'sending' ? 'Gönderiliyor…' : 'Gönder'}
             </button>
-            <button type="button" onClick={() => setRating(null)} className="h-11 rounded-xl border border-line-strong px-4 text-sm font-medium text-ink">
+            <button type="button" onClick={() => setReportOpen(false)} className="h-11 rounded-xl border border-line-strong px-4 text-sm font-medium text-ink">
               Vazgeç
             </button>
           </div>
@@ -147,11 +141,6 @@ export function AnswerActions({ question, answer }: { question: string; answer: 
             </p>
           )}
         </div>
-      )}
-      {error && rating !== 'kotu' && (
-        <p role="alert" className="m-0 text-sm text-danger">
-          {error}
-        </p>
       )}
     </div>
   )

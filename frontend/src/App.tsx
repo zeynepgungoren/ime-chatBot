@@ -6,8 +6,21 @@ import { Header } from './components/Header'
 import { ProcessCard } from './components/ProcessCard'
 import { FaqCard } from './components/Sidebar'
 
-/** Dar ekranda yan sütunlar (SSS, takvim) üst menüdeki düğmelerle pencerede açılır. */
-function SideDialog({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+// Yan sütunların sayfada göründüğü en dar genişlikler (Tailwind lg ve xl)
+const FAQ_COLUMN_QUERY = '(min-width: 64rem)'
+const CALENDAR_COLUMN_QUERY = '(min-width: 80rem)'
+
+/** Dar ekranda yan sütunlar (SSS, takvim) üst menüdeki düğmelerle pencerede açılır.
+ *  Ekran genişleyip sütun sayfada görünür olunca pencere kendiliğinden kapanır. */
+function SideDialog({ label, columnQuery, onClose, children }: { label: string; columnQuery: string; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const media = window.matchMedia(columnQuery)
+    const onChange = () => media.matches && onClose()
+    onChange()
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [columnQuery, onClose])
+
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -18,7 +31,7 @@ function SideDialog({ label, onClose, children }: { label: string; onClose: () =
     }
   }, [onClose])
   return (
-    <div className="fixed inset-0 z-40 flex flex-col items-center bg-ink/30 p-3 xl:hidden" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="fixed inset-0 z-40 flex flex-col items-center bg-ink/30 p-3" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label={label} className="relative flex max-h-full min-h-0 w-full max-w-xl flex-col">
         <button
           type="button"
@@ -50,8 +63,8 @@ export default function App() {
         Soru kutusuna geç
       </a>
       <Header onOpenFaq={() => setDialog('faq')} onOpenCalendar={() => setDialog('calendar')} />
-      <main className="mx-auto grid min-h-0 w-full max-w-[1600px] flex-1 grid-cols-[minmax(0,1fr)] gap-5 px-3 py-3 sm:px-6 sm:py-5 xl:grid-cols-[300px_minmax(0,1fr)_340px] 2xl:grid-cols-[340px_minmax(0,1fr)_380px]">
-        <aside className="hidden min-h-0 min-w-0 xl:flex xl:flex-col" aria-label="Sıkça sorulan sorular">
+      <main className="mx-auto grid min-h-0 w-full max-w-[1600px] flex-1 grid-cols-[minmax(0,1fr)] gap-5 px-3 py-3 sm:px-6 sm:py-5 lg:grid-cols-[280px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)_340px] 2xl:grid-cols-[340px_minmax(0,1fr)_380px]">
+        <aside className="hidden min-h-0 min-w-0 lg:flex lg:flex-col" aria-label="Sıkça sorulan sorular">
           <FaqCard />
         </aside>
         <Chat />
@@ -61,12 +74,12 @@ export default function App() {
       </main>
 
       {dialog === 'faq' && (
-        <SideDialog label="Sıkça sorulan sorular" onClose={closeDialog}>
+        <SideDialog label="Sıkça sorulan sorular" columnQuery={FAQ_COLUMN_QUERY} onClose={closeDialog}>
           <FaqCard />
         </SideDialog>
       )}
       {dialog === 'calendar' && (
-        <SideDialog label="İME süreci" onClose={closeDialog}>
+        <SideDialog label="İME süreci" columnQuery={CALENDAR_COLUMN_QUERY} onClose={closeDialog}>
           <ProcessCard />
         </SideDialog>
       )}

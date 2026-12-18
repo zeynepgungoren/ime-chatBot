@@ -12,6 +12,8 @@ export default defineConfig({
   build: {
     outDir: '../backend/app/static/web',
     emptyOutDir: true,
+    // İki sayfa: öğrenci arayüzü (index.html) ve yönetici paneli (admin.html)
+    rollupOptions: { input: { main: 'index.html', admin: 'admin.html' } },
   },
   server: {
     proxy: {
@@ -20,6 +22,7 @@ export default defineConfig({
       '/templates': API,
       '/health': API,
       '/calendar': API,
+      '/admin/api': API,
     },
   },
 })

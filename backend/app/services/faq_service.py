@@ -17,12 +17,14 @@
 Kullanıcıya ait hiçbir bilgi (IP, kimlik, oturum) saklanmaz.
 """
 
+import hashlib
 import logging
 import re
 from datetime import datetime
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.database import SessionLocal
 from app.core.text import tr_lower
@@ -31,7 +33,11 @@ from app.services.llm import complete, embed_query
 from app.services.question_matching import find_same_questions
 from app.services.rag_service import (
     DUYURULAR_URL,
+    active_document_links,
     answer_question,
+    find_matching_templates,
+    find_requested_documents,
+    linked_web_items,
 )
 
 logger = logging.getLogger(__name__)
@@ -175,6 +181,9 @@ def log_question(question: str, result: dict, query_vec: list[float]) -> None:
                 is_answered=is_publishable(
                     result["answer"], result["sources"], result["templates"]
                 ),
+                # SSS'den verilen cevap: başlığı belli, gece görevi yeniden eşleştirmez
+                faq_id=result.get("faq_id"),
+                clustered_at=datetime.utcnow() if result.get("faq_id") else None,
             )
         )
         db.commit()
@@ -188,49 +197,91 @@ def log_question(question: str, result: dict, query_vec: list[float]) -> None:
 # ------------------------------------------------------- gece görevi: SSS üretimi
 
 
-def _apply_answer(item: FaqItem, result: dict) -> None:
+def _apply_answer(item: FaqItem, result: dict, fingerprint: str | None) -> None:
     item.answer = result["answer"]
+    item.kb_fingerprint = fingerprint
     item.reference_article = SOURCE_SEPARATOR.join(result["sources"]) or None
     item.source_document_ids = result["source_document_ids"] or None
     item.category = categorize(str(item.question))
     item.updated_at = datetime.utcnow()
 
 
-def current_state(db: Session) -> tuple[set[int], set[str]]:
+def knowledge_fingerprint(active_doc_ids: set[int], templates: list[tuple[str, str, str]]) -> str:
+    """Bilgi tabanının o anki hâlinin özeti: aktif belge sürümleri ve şablon listesi.
+
+    Botun ürettiği her SSS cevabı bu özetle birlikte saklanır. Özet değişirse (bir
+    belgenin yeni sürümü, yeni bir kaynak, eklenen ya da kaldırılan bir şablon) cevap
+    bayat sayılır: cevap o yeni bilgiyi görmeden üretilmişti (ör. "poster şablonu
+    yok" denmişti, sonra şablon siteye eklendi)."""
+    parts = [f"doc:{i}" for i in sorted(active_doc_ids)]
+    parts += [f"tpl:{name}|{path}|{fmt}" for name, path, fmt in sorted(templates)]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def current_state(db: Session) -> tuple[set[int], set[str], str]:
+    """(aktif belge id'leri, cevaplarda geçebilecek güncel bağlantılar, bilgi tabanı özeti)"""
     active_docs = db.query(Document.id, Document.source_url).filter(Document.is_active.is_(True)).all()
     active_doc_ids = {d.id for d in active_docs}
+    templates = [
+        (str(t.name), str(t.file_path), str(t.file_format))
+        for t in db.query(Template.name, Template.file_path, Template.file_format)
+    ]
     # Cevaplardaki bağlantılar: şablonlar ve güncel yönerge/takvim PDF'leri
-    template_paths = {str(t.file_path) for t in db.query(Template.file_path)}
+    template_paths = {path for _, path, _ in templates}
     template_paths |= {str(d.source_url) for d in active_docs if d.source_url}
     template_paths.add(DUYURULAR_URL)  # Eski duyuruya dayanan cevaplardaki güncellik notu
-    return active_doc_ids, template_paths
+    return active_doc_ids, template_paths, knowledge_fingerprint(active_doc_ids, templates)
 
 
-def is_stale(item: FaqItem, active_doc_ids: set[int], template_paths: set[str]) -> bool:
+def is_stale(
+    item: FaqItem, active_doc_ids: set[int], template_paths: set[str], fingerprint: str | None = None
+) -> bool:
     """Cevap, artık aktif olmayan bir belgeye veya kaldırılmış bir şablon
-    bağlantısına dayanıyorsa bayattır."""
+    bağlantısına dayanıyorsa bayattır.
+
+    fingerprint verilirse botun ürettiği cevap, bilgi tabanı cevap üretildikten
+    sonra değiştiyse de bayattır (özeti olmayan eski cevaplar dahil). Yöneticinin
+    yazdığı cevaplar bu yüzden bayat sayılmaz; her belge değişikliğinde yöneticiye
+    bütün cevaplarını gözden geçirt(mek gerek)mez."""
+    if fingerprint is not None and not item.is_manual and item.kb_fingerprint != fingerprint:
+        return True
     if any(doc_id not in active_doc_ids for doc_id in (item.source_document_ids or [])):
         return True
     return any(url.rstrip(".,;") not in template_paths for url in _URL_RE.findall(str(item.answer)))
 
 
+# Bir gecede yeniden üretilecek en fazla bayat cevap. Her cevap 1-2 dil modeli
+# isteği harcar (Groq: günde 100 istek); bilgi tabanı değişince bütün bot cevapları
+# bayat olur. Kalanlar sonraki gece yenilenir; o zamana kadar listede görünmez ve
+# bot bu sorulara cevabı belgelerden üretir.
+MAX_REFRESH_PER_RUN = 10
+
+
 def _refresh_stale_items(db: Session, stats: dict) -> None:
-    active_doc_ids, template_paths = current_state(db)
+    active_doc_ids, template_paths, fingerprint = current_state(db)
+    stale_bot_items = []
     for item in db.query(FaqItem).all():
-        if not is_stale(item, active_doc_ids, template_paths):
+        if not is_stale(item, active_doc_ids, template_paths, fingerprint):
             continue
         if item.is_manual:
             # Yöneticinin cevabı ezilmez; yönetici ekranında "gözden geçirilmeli" görünür
             stats["needs_review"] += 1
             continue
+        stale_bot_items.append(item)
+    # En eski cevaplar önce
+    stale_bot_items.sort(key=lambda i: i.updated_at or datetime.min)
+    stats["deferred"] = max(0, len(stale_bot_items) - MAX_REFRESH_PER_RUN)
+    for item in stale_bot_items[:MAX_REFRESH_PER_RUN]:
         result = answer_question(db, str(item.question), list(item.question_embedding))
         if is_publishable(result["answer"], result["sources"], result["templates"]):
-            _apply_answer(item, result)
+            _apply_answer(item, result, fingerprint)
             stats["refreshed"] += 1
         else:
             db.delete(item)  # Güncel belgelerle artık cevaplanamıyor
             stats["removed"] += 1
-    db.flush()
+        # Her cevaptan sonra kaydedilir: dil modeli kotası yarıda dolarsa yapılan
+        # iş kaybolmaz, sonraki çalıştırma kaldığı yerden devam eder.
+        db.commit()
 
 
 def _find_matching_faq(db: Session, question: str, query_vec: list[float]) -> FaqItem | None:
@@ -242,12 +293,10 @@ def _find_matching_faq(db: Session, question: str, query_vec: list[float]) -> Fa
         .limit(MAX_DUPLICATE_CANDIDATES)
         .all()
     )
-    normalized = normalize_question(question)
-    for c in candidates:
-        if normalize_question(str(c.question)) == normalized:
-            return c
-    same = find_same_questions(question, [str(c.question) for c in candidates])
-    return candidates[same[0]] if same else None
+    if not candidates:
+        return None
+    index = _same_question_index(question, candidates, use_llm=True)
+    return None if index is None else candidates[index]
 
 
 def _create_faq_item(db: Session, log: QuestionLog, stats: dict) -> FaqItem | None:
@@ -269,7 +318,7 @@ def _create_faq_item(db: Session, log: QuestionLog, stats: dict) -> FaqItem | No
         is_approved=True,  # Yönetici onayı şimdilik yok; false yapılarak gizlenebilir
         created_at=datetime.utcnow(),
     )
-    _apply_answer(item, result)
+    _apply_answer(item, result, current_state(db)[2])
     db.add(item)
     db.flush()
     stats["new_items"] += 1
@@ -284,16 +333,27 @@ def _cluster_new_logs(db: Session, stats: dict) -> None:
         .all()
     )
     for log in logs:
-        if log.is_answered:
-            vec = list(log.question_embedding)
-            item = _find_matching_faq(db, str(log.question), vec) or _create_faq_item(
-                db, log, stats
-            )
-            if item is not None:
-                log.faq_id = item.id
-        log.clustered_at = datetime.utcnow()
+        # Her kayıt ayrı bir kayıt noktasında işlenir ve hemen kaydedilir: görev sürerken
+        # kayıt silinirse (ör. yönetici sildi) yalnızca o kayıt atlanır; dil modeli
+        # kotası yarıda dolarsa işlenmiş kayıtlar kaybolmaz.
+        savepoint = db.begin_nested()
+        try:
+            if log.is_answered:
+                vec = list(log.question_embedding)
+                item = _find_matching_faq(db, str(log.question), vec) or _create_faq_item(
+                    db, log, stats
+                )
+                if item is not None:
+                    log.faq_id = item.id
+            log.clustered_at = datetime.utcnow()
+            db.flush()
+            savepoint.commit()
+            db.commit()
+        except StaleDataError:
+            savepoint.rollback()
+            logger.warning("Soru kaydı işlenirken silinmiş; atlandı")
+            continue
         stats["processed_logs"] += 1
-        db.flush()
 
 
 def _recount(db: Session) -> None:
@@ -317,7 +377,8 @@ def _recount(db: Session) -> None:
 def rebuild_faq() -> dict:
     """SSS'yi günceller: bayat cevapları yeniler, yeni soruları başlıklara dağıtır,
     sayıları yeniden hesaplar. Gece görevi ve elle çalıştırma için."""
-    stats = {"refreshed": 0, "removed": 0, "processed_logs": 0, "new_items": 0, "needs_review": 0}
+    stats = {"refreshed": 0, "removed": 0, "deferred": 0, "processed_logs": 0, "new_items": 0,
+             "needs_review": 0}
     db = SessionLocal()
     try:
         _refresh_stale_items(db, stats)
@@ -453,7 +514,7 @@ def restore_bot_answer(db: Session, item: FaqItem) -> bool:
     )
     if not is_publishable(result["answer"], result["sources"], result["templates"]):
         return False
-    _apply_answer(item, result)
+    _apply_answer(item, result, current_state(db)[2])
     item.is_manual = False
     item.edited_at = None
     return True
@@ -469,7 +530,7 @@ def list_faq(db: Session) -> list[dict]:
     yenileyene kadar gösterilmez. Yöneticinin yazdığı cevaplar bu durumda da
     görünür kalır (yönetici ekranında gözden geçirilmesi istenir).
     """
-    active_doc_ids, template_paths = current_state(db)
+    active_doc_ids, template_paths, fingerprint = current_state(db)
     items = (
         db.query(FaqItem)
         .filter(FaqItem.is_approved.is_(True))
@@ -479,12 +540,14 @@ def list_faq(db: Session) -> list[dict]:
     return [
         _public_faq_dict(f)
         for f in items
-        if _is_publicly_visible(f, active_doc_ids, template_paths)
+        if _is_publicly_visible(f, active_doc_ids, template_paths, fingerprint)
     ]
 
 
-def _is_publicly_visible(item: FaqItem, active_doc_ids: set[int], template_paths: set[str]) -> bool:
-    return bool(item.is_manual) or not is_stale(item, active_doc_ids, template_paths)
+def _is_publicly_visible(
+    item: FaqItem, active_doc_ids: set[int], template_paths: set[str], fingerprint: str | None
+) -> bool:
+    return bool(item.is_manual) or not is_stale(item, active_doc_ids, template_paths, fingerprint)
 
 
 def _public_faq_dict(f: FaqItem) -> dict:
@@ -498,6 +561,92 @@ def _public_faq_dict(f: FaqItem) -> dict:
         "last_asked_at": f.last_asked_at,
         "updated_at": f.updated_at,
         "is_manual": bool(f.is_manual),
+    }
+
+
+# ------------------------------------------------- /chat: SSS'deki cevabı kullanma
+
+# Canlı soruda aday eşiği SSS derlemesindekinden (0.60) yüksektir: her aday kontrolü
+# bir dil modeli isteği harcar (Groq'ta günlük istek sınırı var). Ölçüm (bge-m3, 7
+# başlık): aynı sorular 0.75-0.92, farklı olup aday çıkan sorular çoğunlukla
+# 0.70-0.74 ("sigorta ne zaman", "İME ne zaman başlıyor"). "Makine kontenjanı" 0.85
+# verir; onu dil modeli ayırır. Eşiğin altında kalan aynı sorular yine doğru
+# cevaplanır, yalnızca belgelerden üretilir.
+FAQ_ANSWER_MIN_SIMILARITY = 0.75
+MAX_FAQ_ANSWER_CANDIDATES = 3
+
+
+def _same_question_index(question: str, candidates: list[FaqItem], use_llm: bool) -> int | None:
+    """Adaylardan soruyla aynı olanın sırası. Önce yazım farkı gözetmeyen birebir
+    karşılaştırma (dil modeli çağrısı yok), sonra istenirse dil modelinin kararı."""
+    normalized = normalize_question(question)
+    for i, c in enumerate(candidates):
+        if normalize_question(str(c.question)) == normalized:
+            return i
+    if not use_llm:
+        return None
+    same = find_same_questions(question, [str(c.question) for c in candidates])
+    return same[0] if same else None
+
+
+def find_faq_answer(
+    db: Session, question: str, query_vec: list[float], use_llm: bool = True
+) -> FaqItem | None:
+    """Soru, SSS'de yayımlanan bir soruyla aynıysa o başlık; değilse None.
+
+    Yalnızca öğrenci listesinde görünen başlıklar kullanılır (onaylı ve bayat
+    olmayan; yöneticinin yazdığı cevaplar her zaman). Benzerlik yalnızca aday bulur,
+    aynı soru olup olmadığına dil modeli karar verir ("Bilgisayar" ile "Makine"
+    kontenjanı benzer çıkar ama farklıdır). Dil modeli hata verirse None döner;
+    cevap o zaman belgelerden üretilir.
+    """
+    distance = FaqItem.question_embedding.cosine_distance(query_vec)
+    candidates = (
+        db.query(FaqItem)
+        .filter(
+            FaqItem.is_approved.is_(True),
+            FaqItem.question_embedding.isnot(None),
+            distance <= 1 - FAQ_ANSWER_MIN_SIMILARITY,
+        )
+        .order_by(distance)
+        .limit(MAX_FAQ_ANSWER_CANDIDATES)
+        .all()
+    )
+    if not candidates:
+        return None
+    active_doc_ids, template_paths, fingerprint = current_state(db)
+    candidates = [c for c in candidates if _is_publicly_visible(c, active_doc_ids, template_paths, fingerprint)]
+    if not candidates:
+        return None
+    try:
+        index = _same_question_index(question, candidates, use_llm)
+    except Exception:
+        logger.exception("SSS eşleştirmesi yapılamadı; cevap belgelerden üretilecek")
+        return None
+    return None if index is None else candidates[index]
+
+
+def faq_chat_response(db: Session, item: FaqItem, question: str) -> dict:
+    """SSS başlığının cevabını /chat cevabı biçiminde verir (generate_chat_response
+    ile aynı alanlar). Şablon kartları, cevap üretilirken olduğu gibi soruya ve
+    cevapta adı/adresi geçen bağlantılara göre eklenir."""
+    document_links = active_document_links(db)
+    templates = find_requested_documents(question, document_links) + find_matching_templates(
+        db, question
+    )
+    all_links = [
+        {"name": t.name, "file_path": t.file_path, "file_format": t.file_format}
+        for t in db.query(Template)
+    ] + document_links
+    answer = str(item.answer)
+    return {
+        "answer": answer,
+        "sources": str(item.reference_article).split(SOURCE_SEPARATOR) if item.reference_article else [],
+        "templates": templates,
+        "source_document_ids": list(item.source_document_ids or []),
+        "linked_templates": linked_web_items(answer, all_links),
+        "faq_id": item.id,
+        "from_faq": True,
     }
 
 
@@ -531,11 +680,11 @@ def suggest_faq(db: Session, query_vec: list[float]) -> list[dict]:
     )
     if not rows:
         return []
-    active_doc_ids, template_paths = current_state(db)
+    active_doc_ids, template_paths, fingerprint = current_state(db)
     suggestions: list[dict] = []
     best_similarity = None
     for item, dist in rows:
-        if not _is_publicly_visible(item, active_doc_ids, template_paths):
+        if not _is_publicly_visible(item, active_doc_ids, template_paths, fingerprint):
             continue
         similarity = 1 - float(dist)
         if best_similarity is None:

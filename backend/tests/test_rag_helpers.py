@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 from app.services.rag_service import _keyword_in_query, build_citation, is_cited_in
+import app.services.rag_service as rag
 
 
 def _chunk(doc_type: str, article_no: str, content: str = "", year: str = "2026-2027"):
@@ -22,6 +23,12 @@ def test_build_citation_yonerge():
 def test_build_citation_takvim_uses_year_and_term():
     chunk = _chunk("takvim", "İME Takvimi - 31 Aralık 2026", "... BAHAR YARIYILI ...")
     assert build_citation(chunk) == ("2026-2027 Bahar İME Takvimi", "İME Takvimi")
+
+
+def test_build_citation_bolum_sss():
+    chunk = _chunk("sss", "Soru 5", "İME Sıkça Sorulan Sorular (bölüm web sayfası) - Soru 5: ...")
+    assert build_citation(chunk) == ("İME Sıkça Sorulan Sorular", "İME Sıkça Sorulan Sorular")
+    assert is_cited_in("İME Sıkça Sorulan Sorular", "… zorunda değildir. (İME Sıkça Sorulan Sorular)")
 
 
 def test_is_cited_in_tolerates_formatting():
@@ -188,3 +195,95 @@ def test_multi_part_question_gets_chunks_from_each_part(monkeypatch):
     ids = [c.id for c in rs.retrieve_for_question(None, "A?\nB?", [0.0])]
     assert ids[:2] == [1, 9]  # her sorunun en iyi parçası başta
     assert ids == [1, 9, 2, 3, 8]
+
+
+FORM_URL = "https://baunwebapi.balikesir.edu.tr/uploads/1761205886840.docx"
+LIST_URL = "https://mf.balikesir.edu.tr/anlasmali-kuruluslar"
+GUIDE_URL = "https://baunwebapi.balikesir.edu.tr/uploads/1750249741631.pdf"
+
+
+def test_strip_links_removes_url_but_keeps_sentence_and_citation():
+    answer = (
+        "İME Başvuru Formu'nu aşağıdaki bağlantıdan indirebilirsiniz: "
+        f"{FORM_URL}  \n(İME web sayfası)"
+    )
+    assert rag.strip_links(answer, [FORM_URL]) == (
+        "İME Başvuru Formu'nu aşağıdaki bağlantıdan indirebilirsiniz (İME web sayfası)"
+    )
+
+
+def test_strip_links_drops_label_only_bullet_and_markdown_link():
+    answer = (
+        "Listeye Anlaşmalı Kuruluşlar sayfasından ulaşabilirsiniz.\n\n"
+        f"- Anlaşmalı şirketlerin listesi: {LIST_URL} (İME web sayfası)\n"
+        "- İşyerini kendiniz bulabilirsiniz (İME Uygulama Yönergesi, Madde 11)"
+    )
+    assert rag.strip_links(answer, [LIST_URL]) == (
+        "Listeye Anlaşmalı Kuruluşlar sayfasından ulaşabilirsiniz.\n\n"
+        "- İşyerini kendiniz bulabilirsiniz (İME Uygulama Yönergesi, Madde 11)"
+    )
+    assert rag.strip_links(f"Listeye [buradan]({LIST_URL}) bakın.", [LIST_URL]) == "Listeye buradan bakın."
+    # Adres çıkınca yarım kalan "şu adresten" kalıpları düzeltilir
+    assert rag.strip_links(f"Form şu adresten indirilebilir: {FORM_URL}", [FORM_URL]) == (
+        "Form aşağıdaki bağlantıdan indirilebilir")
+    assert rag.strip_links(f"Bu sayfaya {LIST_URL} adresinden ulaşabilirsiniz.", [LIST_URL]) == (
+        "Bu sayfaya aşağıdaki bağlantıdan ulaşabilirsiniz.")
+
+
+def test_linked_web_items_matches_by_name_without_url():
+    form = {"name": "İME Başvuru Formu", "file_path": FORM_URL, "file_format": "DOCX"}
+    other = {"name": "Örnek Final Poster Şablonu", "file_path": "https://docs.google.com/x",
+             "file_format": "LINK"}
+    answer = "İME Başvuru Formu'nu aşağıdaki bağlantıdan indirebilirsiniz."
+    assert rag.linked_web_items(answer, [form, other]) == [form]
+
+
+def test_present_answer_moves_links_to_cards_and_keeps_pdf_in_text():
+    form = {"name": "İME Başvuru Formu", "file_path": FORM_URL, "file_format": "DOCX"}
+    guide = {"name": "İME Uygulama Yönergesi", "file_path": GUIDE_URL, "file_format": "PDF"}
+    answer = f"Form: {FORM_URL} (İME web sayfası). Yönerge: {GUIDE_URL}"
+    linked = rag.linked_web_items(answer, [form, {**guide, "doc_type": "yonerge"}])
+    assert linked == [form]  # PDF kart olarak gösterilmez, adresi metinde kalır
+
+    result = {"answer": answer, "sources": [], "templates": [], "source_document_ids": [],
+              "linked_templates": linked}
+    shown = rag.present_answer(result)
+    assert FORM_URL not in shown["answer"] and GUIDE_URL in shown["answer"]
+    assert shown["templates"] == [form] and "linked_templates" not in shown
+    assert result["answer"] == answer  # kayıt (SSS) adresli metni kullanır
+
+    # Kart zaten varsa ikinci kez eklenmez
+    assert rag.present_answer({**result, "templates": [form]})["templates"] == [form]
+
+
+def test_rewrite_question_ignores_echo_word(monkeypatch):
+    # Küçük modeller "soruyu aynen yaz" talimatına soru yerine "AYNEN" diye cevap verebiliyor
+    monkeypatch.setattr(rag, "complete", lambda *_a, **_k: "AYNEN")
+    assert rag.rewrite_question("İME başvurusu ne zaman yapılır?", []) == "İME başvurusu ne zaman yapılır?"
+    monkeypatch.setattr(rag, "complete", lambda *_a, **_k: "İME kontenjanı kaç kişidir?")
+    assert rag.rewrite_question("kontenjan", []) == "İME kontenjanı kaç kişidir?"
+
+
+def test_strip_citations_keeps_explanations():
+    sources = ["2026-2027 Bahar İME Takvimi", "İME Uygulama Yönergesi, Madde 11(a)"]
+    answer = (
+        "Başvuru 15 Ocak 2027'ye kadar yapılır (2026-2027 Bahar İME Takvimi).\n"
+        "Devamsızlık sınırı %20'dir (İME Uygulama Yönergesi, Madde 11(a); İME Takvimi).\n"
+        "Bölüme başvurun (ör. bölüm sekreterliği).\n"
+        "(İME Sıkça Sorulan Sorular)"
+    )
+    assert rag.strip_citations(answer, sources) == (
+        "Başvuru 15 Ocak 2027'ye kadar yapılır.\n"
+        "Devamsızlık sınırı %20'dir.\n"
+        "Bölüme başvurun (ör. bölüm sekreterliği)."
+    )
+
+
+def test_present_answer_strips_citations_but_keeps_sources():
+    result = {
+        "answer": "Maaş zorunlu değildir. (İME Sıkça Sorulan Sorular)",
+        "sources": ["İME Sıkça Sorulan Sorular"], "templates": [], "faq_id": 3,
+    }
+    shown = rag.present_answer(result)
+    assert shown["answer"] == "Maaş zorunlu değildir."
+    assert shown["sources"] == ["İME Sıkça Sorulan Sorular"] and "faq_id" not in shown

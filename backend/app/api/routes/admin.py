@@ -1,11 +1,11 @@
 """Yönetici API'si: soru analizi, soru üzerinden SSS düzenleme, danışmana iletilen
 soruların cevaplanması ve gece görevi.
 
-Erişim .env'deki ADMIN_TOKEN ile korunur ("Authorization: Bearer <token>").
-ADMIN_TOKEN tanımlı değilse yönetici uçları tamamen kapalıdır (404).
+Erişim yönetici hesabıyla açılan oturumla korunur (admin_auth: e-posta + şifre).
 """
 
 import json
+from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import DbSession, require_admin
 from app.api.schemas import FaqUpdate, ForwardAnswer
 from app.core.mailer import EmailNotConfigured
-from app.models.document import FaqItem, ForwardedQuestion, NightlyRun, QuestionLog
-from app.services import report_service
+from app.models.document import AnswerFeedback, FaqItem, ForwardedQuestion, NightlyRun, QuestionLog
+from app.services import feedback_service, report_service
 from app.services.faq_service import (
     SOURCE_SEPARATOR,
     current_state,
@@ -79,8 +79,8 @@ def _faq_dict(f: FaqItem, stale: bool) -> dict:
 
 
 def _faq_response(db: Session, item: FaqItem) -> dict:
-    active_doc_ids, template_paths = current_state(db)
-    return _faq_dict(item, is_stale(item, active_doc_ids, template_paths))
+    active_doc_ids, template_paths, fingerprint = current_state(db)
+    return _faq_dict(item, is_stale(item, active_doc_ids, template_paths, fingerprint))
 
 
 def _forward_dict(f: ForwardedQuestion) -> dict:
@@ -109,7 +109,60 @@ def summary(db: DbSession, days: int = Query(14, ge=1, le=90)):
     data = report_service.summary(db, days)
     data["last_nightly_run"] = _run_dict(data["last_nightly_run"])
     data["nightly_running"] = is_nightly_running()
+    data["feedback_unread"] = feedback_service.unread_count(db)
     return data
+
+
+# -------------------------------------------------------- geri bildirimler
+
+
+def _feedback_dict(f: AnswerFeedback) -> dict:
+    return {
+        "id": f.id,
+        "rating": f.rating,
+        "reason": f.reason,
+        "reason_label": feedback_service.REASON_LABELS.get(str(f.reason)) if f.reason else None,
+        "comment": f.comment,
+        "question": f.question,
+        "answer": f.answer,
+        "created_at": f.created_at,
+        "read_at": f.read_at,
+        "notified_at": f.notified_at,
+    }
+
+
+@router.get("/feedback")
+def feedback_list(db: DbSession, unread: bool = False, limit: int = Query(100, ge=1, le=500)):
+    """Hata bildirimleri ve genel geri bildirimler, en yeniden eskiye."""
+    return [_feedback_dict(f) for f in feedback_service.list_feedback(db, unread, limit)]
+
+
+def _get_feedback(db: Session, feedback_id: int) -> AnswerFeedback:
+    item = db.get(AnswerFeedback, feedback_id)
+    if item is None or item.rating not in feedback_service.NOTIFIED_RATINGS:
+        raise HTTPException(status_code=404, detail="Geri bildirim bulunamadı.")
+    return item
+
+
+@router.post("/feedback/read-all")
+def feedback_read_all(db: DbSession):
+    return {"updated": feedback_service.mark_all_read(db)}
+
+
+@router.post("/feedback/{feedback_id}/read")
+def feedback_read(feedback_id: int, db: DbSession, read: bool = True):
+    """Okundu işaretler (read=false: okunmadı yapar)."""
+    item = _get_feedback(db, feedback_id)
+    item.read_at = datetime.utcnow() if read else None
+    db.commit()
+    return _feedback_dict(item)
+
+
+@router.delete("/feedback/{feedback_id}")
+def feedback_delete(feedback_id: int, db: DbSession):
+    db.delete(_get_feedback(db, feedback_id))
+    db.commit()
+    return {"detail": "Geri bildirim silindi."}
 
 
 # --------------------------------------------------- soru-cevap kayıtları
@@ -138,13 +191,13 @@ def questions(
     forwards = report_service.forwards_by_question(
         db, {str(log.question) for log in logs if not log.is_answered}
     )
-    active_doc_ids, template_paths = current_state(db)
+    active_doc_ids, template_paths, fingerprint = current_state(db)
 
     def faq_info(faq_id: int | None) -> dict | None:
         f = faqs.get(faq_id) if faq_id is not None else None
         if f is None:
             return None
-        return _faq_dict(f, is_stale(f, active_doc_ids, template_paths))
+        return _faq_dict(f, is_stale(f, active_doc_ids, template_paths, fingerprint))
 
     def forward_info(log: QuestionLog) -> dict | None:
         fw = forwards.get(str(log.question))

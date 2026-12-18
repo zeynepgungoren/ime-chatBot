@@ -39,7 +39,7 @@ export function FaqCard() {
       <h2 id="sss-title" className="m-0 text-[19px] font-bold text-ink">
         Sıkça sorulan sorular
       </h2>
-      <label className="flex h-12 items-center gap-2.5 rounded-xl border border-line-strong px-3.5 text-muted focus-within:border-brand">
+      <label className="flex h-12 items-center gap-2.5 rounded-xl border border-line-strong px-3.5 text-muted focus-within:border-brand focus-within:ring-3 focus-within:ring-brand/25">
         <Search size={18} aria-hidden="true" />
         <input
           type="search"
@@ -47,7 +47,7 @@ export function FaqCard() {
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Sorularda ara…"
           aria-label="Sıkça sorulan sorularda ara"
-          className="min-w-0 flex-1 border-0 bg-transparent text-base text-ink outline-none"
+          className="min-w-0 flex-1 border-0 bg-transparent text-base text-ink outline-none focus-in-parent"
         />
       </label>
       {categories.length > 2 && (

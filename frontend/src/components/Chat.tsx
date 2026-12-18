@@ -1,10 +1,12 @@
-import { AlertTriangle, ArrowRight, Building2, CalendarDays, Clock, Download, ExternalLink, FileText, PenLine } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Building2, CalendarDays, Clock, Download, ExternalLink, Eye, FileText, PenLine } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { api, ApiError, isShownTemplate, type ChatResponse, type FaqItem, type HistoryTurn, type Template } from '../utils/api'
+import { previewUrl } from '../utils/preview'
 import { RichText } from '../utils/richText'
 import { BotAvatar, HeroArt } from './Art'
 import { AnswerActions } from './Feedback'
 import { ForwardBox } from './ForwardBox'
+import { PreviewDialog } from './PreviewDialog'
 import { GeneralFeedbackDialog } from './Sidebar'
 
 const MAX_CHARS = 500
@@ -29,6 +31,9 @@ const now = () => new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minu
 function TemplateCard({ t }: { t: Template }) {
   const ext = t.file_format.toUpperCase()
   const isLink = ext === 'LINK'
+  const preview = previewUrl(t)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const closePreview = useCallback(() => setPreviewOpen(false), [])
   const label = isLink
     ? 'Web bağlantısı'
     : ext === 'DOCX' || ext === 'DOC'
@@ -47,16 +52,30 @@ function TemplateCard({ t }: { t: Template }) {
         <span className="font-semibold text-ink">{t.name}</span>
         <span className="text-[13px] text-muted">{label}</span>
       </span>
-      <a
-        href={t.file_path}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex h-11 items-center gap-2 rounded-xl bg-brand px-4 text-[15px] font-semibold text-brand-ink no-underline"
-      >
-        {isLink ? <ExternalLink size={18} aria-hidden="true" /> : <Download size={18} aria-hidden="true" />}
-        {isLink ? 'Aç' : 'İndir'}
-        <span className="sr-only">: {t.name}</span>
-      </a>
+      <span className="flex flex-wrap gap-2">
+        {preview && (
+          <button
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+            className="inline-flex h-11 items-center gap-2 rounded-xl border border-brand-line bg-surface px-4 text-[15px] font-semibold text-brand"
+          >
+            <Eye size={18} aria-hidden="true" />
+            Önizle
+            <span className="sr-only">: {t.name}</span>
+          </button>
+        )}
+        <a
+          href={t.file_path}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex h-11 items-center gap-2 rounded-xl bg-brand px-4 text-[15px] font-semibold text-brand-ink no-underline"
+        >
+          {isLink ? <ExternalLink size={18} aria-hidden="true" /> : <Download size={18} aria-hidden="true" />}
+          {isLink ? 'Aç' : 'İndir'}
+          <span className="sr-only">: {t.name}</span>
+        </a>
+      </span>
+      {previewOpen && preview && <PreviewDialog template={t} src={preview} onClose={closePreview} />}
     </div>
   )
 }
@@ -108,7 +127,12 @@ function BotMessage({ m, active }: { m: Exclude<Message, { role: 'user' }>; acti
               {m.data.templates.filter(isShownTemplate).map((t) => (
                 <TemplateCard key={t.file_path} t={t} />
               ))}
-              {m.data.sources.length > 0 && <span className="text-[13px] text-muted">Kaynak: {m.data.sources.join(' · ')}</span>}
+              {m.data.sources.length > 0 && (
+                <span className="text-[13px] text-muted">
+                  Kaynak: {m.data.sources.join(' · ')}
+                  {m.data.from_faq && ' · Sıkça sorulan sorulardan'}
+                </span>
+              )}
               {m.data.forward && <ForwardBox offer={m.data.forward} active={active} />}
             </div>
             <AnswerActions question={m.question} answer={m.data.answer} />
@@ -258,7 +282,7 @@ export function Chat() {
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKeyDown}
           placeholder="Sorunu yaz… (Örn: Devamsızlık sınırı kaç gün? AGNO şartı nedir?)"
-          className="block w-full resize-none rounded-[18px] border-0 bg-transparent px-4.5 pt-4 pb-1.5 text-base text-ink outline-none placeholder:text-muted"
+          className="block w-full resize-none rounded-[18px] border-0 bg-transparent px-4.5 pt-4 pb-1.5 text-base text-ink outline-none focus-in-parent placeholder:text-muted"
         />
         <div className="flex items-center justify-end gap-3.5 px-2.5 pt-2 pb-2.5">
           <span className="text-[13px] text-muted" aria-live="polite">

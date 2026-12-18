@@ -22,7 +22,7 @@ class Document(Base):
     __tablename__ = "documents"
 
     id = Column(Integer, primary_key=True, index=True)
-    doc_type = Column(String(50), nullable=False)  # 'yonerge', 'takvim', 'duyuru'
+    doc_type = Column(String(50), nullable=False)  # 'yonerge', 'takvim', 'duyuru', 'sss'
     title = Column(String(255), nullable=False)
     source_url = Column(Text, nullable=True)
     file_hash = Column(String(64), nullable=False, index=True)
@@ -74,6 +74,9 @@ class FaqItem(Base):
     edited_at = Column(DateTime, nullable=True)  # Yöneticinin cevabı son kaydettiği zaman
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow)  # Cevabın son üretildiği zaman
+    # Cevap üretildiğindeki bilgi tabanı özeti (faq_service.knowledge_fingerprint).
+    # Özet değişince botun ürettiği cevap bayat sayılır ve gece yeniden üretilir.
+    kb_fingerprint = Column(String(64), nullable=True)
     last_asked_at = Column(DateTime, nullable=True)
 
     logs = relationship("QuestionLog", back_populates="faq_item")
@@ -140,20 +143,25 @@ class Template(Base):
 
 
 class AnswerFeedback(Base):
-    """Öğrencinin bir cevaba (ya da asistana genel olarak) verdiği geri bildirim.
+    """Öğrencinin bir cevapta bildirdiği hata ya da asistana genel geri bildirimi.
 
-    Anonimdir; soru ve cevap metni kişisel veriler gizlenerek saklanır.
+    Anonimdir; soru ve cevap metni kişisel veriler gizlenerek saklanır. Yönetici
+    panelinde bildirim olarak görünür ve ALERT_EMAIL_TO adresine e-postayla bildirilir.
     """
 
     __tablename__ = "answer_feedback"
 
     id = Column(Integer, primary_key=True, index=True)
-    rating = Column(String(10), nullable=False)  # 'iyi', 'kotu', 'genel'
+    # 'hata': cevapta hata bildirimi, 'genel': asistan hakkında geri bildirim
+    # ('iyi'/'kotu': eski beğen/beğenme oyları)
+    rating = Column(String(10), nullable=False)
     reason = Column(String(30), nullable=True)  # 'yanlis', 'eksik', 'guncel_degil', 'anlasilmadi'
     comment = Column(Text, nullable=True)
     question = Column(Text, nullable=True)
     answer = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    read_at = Column(DateTime, nullable=True)  # Yönetici panelinde okundu işaretlendiğinde
+    notified_at = Column(DateTime, nullable=True)  # E-postayla bildirildiğinde
 
 
 class NightlyRun(Base):
@@ -167,3 +175,54 @@ class NightlyRun(Base):
     finished_at = Column(DateTime, nullable=True)
     report = Column(Text, nullable=True)  # Adım sonuçları (JSON)
     has_error = Column(Boolean, nullable=False, default=False)
+
+
+class AdminUser(Base):
+    """Yönetici ekranına giriş yapabilen kişi (İME danışmanı, komisyon üyesi).
+
+    Şifre yalnızca scrypt özeti olarak saklanır (admin_auth_service.hash_password).
+    password_hash boşsa kişi henüz davet bağlantısıyla şifresini belirlememiştir.
+    """
+
+    __tablename__ = "admin_users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(254), nullable=False, unique=True, index=True)  # küçük harfle
+    name = Column(String(120), nullable=False)
+    password_hash = Column(String(255), nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    password_changed_at = Column(DateTime, nullable=True)
+    last_login_at = Column(DateTime, nullable=True)
+    # Doğrulama uygulaması (TOTP, RFC 6238). totp_secret kurulum sırasında yazılır,
+    # kod doğrulanınca totp_enabled açılır. totp_last_step aynı kodun ikinci kez
+    # kullanılmasını önler. Yedek kodlar yalnızca SHA-256 özetleriyle (JSON liste) saklanır.
+    totp_secret = Column(String(64), nullable=True)
+    totp_enabled = Column(Boolean, nullable=False, default=False)
+    totp_last_step = Column(Integer, nullable=True)
+    recovery_codes = Column(Text, nullable=True)
+
+
+class AdminSession(Base):
+    """Giriş yapmış bir tarayıcının oturumu. Çerezdeki rastgele değerin yalnızca SHA-256
+    özeti saklanır; veritabanı sızsa da oturum ele geçirilemez."""
+
+    __tablename__ = "admin_sessions"
+
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("admin_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+
+
+class AdminToken(Base):
+    """Tek kullanımlık e-posta bağlantısı: davet (ilk şifre) ya da şifre sıfırlama."""
+
+    __tablename__ = "admin_tokens"
+
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("admin_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    purpose = Column(String(20), nullable=False)  # 'davet', 'sifirlama'
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)

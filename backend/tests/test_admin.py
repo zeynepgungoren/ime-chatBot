@@ -1,5 +1,7 @@
 """Yönetici erişimi ve gece görevi raporlama testleri (ağ/veritabanı gerektirmez)."""
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,40 +14,31 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 
 @pytest.fixture
 def client(monkeypatch):
+    """Giriş yapmış yönetici olarak istemci (oturum kontrolü test_admin_auth.py'de)."""
     monkeypatch.setattr(deps, "failed_admin_logins", SlidingWindowRateLimiter([(600, 3)]))
-    return TestClient(main.app)
+    main.app.dependency_overrides[deps.require_admin] = lambda: SimpleNamespace(id=1, name="Test", email="t@x.edu.tr")
+    yield TestClient(main.app)
+    main.app.dependency_overrides.pop(deps.require_admin, None)
 
 
-def test_admin_disabled_without_token(client, monkeypatch):
-    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
-    assert client.get("/admin").status_code == 404
-    assert client.get("/admin/api/summary").status_code == 404
-
-
-def test_admin_rejects_wrong_or_missing_token(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
-    assert client.get("/admin").status_code == 200  # sayfa açılır, veri token ister
-    assert client.get("/admin/api/summary").status_code == 401
-    r = client.get("/admin/api/summary", headers={"Authorization": "Bearer yanlis"})
+def test_admin_page_and_api_need_login():
+    client = TestClient(main.app)
+    # Sayfa girişsiz açılır (derlenmemişse 503 + açıklama), veriler oturum ister
+    assert client.get("/admin").status_code in (200, 503)
+    # Başka sitelerden gelen istekler (CSRF) özel başlığı ekleyemez: reddedilir
+    assert client.get("/admin/api/summary").status_code == 403
+    r = client.get("/admin/api/summary", headers={"X-Requested-With": "ime-admin"})
+    assert r.status_code == 401
+    # Eski ortak anahtar artık geçmez
+    r = client.get("/admin/api/summary", headers={"X-Requested-With": "ime-admin", "Authorization": "Bearer x"})
     assert r.status_code == 401
 
 
-def test_admin_blocks_after_repeated_failures(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
-    bad = {"Authorization": "Bearer yanlis"}
-    codes = [client.get("/admin/api/summary", headers=bad).status_code for _ in range(4)]
-    assert codes == [401, 401, 401, 429]
-    # Engellenince doğru anahtar da bekletilir (kaba kuvvet denemesini yavaşlatır)
-    ok = {"Authorization": "Bearer dogru-anahtar"}
-    assert client.get("/admin/api/summary", headers=ok).status_code == 429
-
-
-def test_admin_accepts_correct_token(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
+def test_admin_nightly_conflict(client, monkeypatch):
     monkeypatch.setattr(nightly, "_run_lock", nightly.threading.Lock())
     nightly._run_lock.acquire()  # görev çalışıyormuş gibi
     try:
-        r = client.post("/admin/api/nightly/run", headers={"Authorization": "Bearer dogru-anahtar"})
+        r = client.post("/admin/api/nightly/run")
         assert r.status_code == 409  # kimlik doğrulandı, görev zaten çalışıyor
     finally:
         nightly._run_lock.release()
@@ -125,8 +118,7 @@ def test_send_alert_email(monkeypatch):
 
 
 def test_faq_update_rejects_empty_answer(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
-    ok = {"Authorization": "Bearer dogru-anahtar"}
+    ok = {}
     r = client.patch("/admin/api/faq/1", json={"answer": ""}, headers=ok)
     assert r.status_code == 422
     r = client.patch("/admin/api/faq/1", json={"answer": "x" * 4001}, headers=ok)
@@ -134,9 +126,8 @@ def test_faq_update_rejects_empty_answer(client, monkeypatch):
 
 
 def test_questions_rejects_unknown_status(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
     r = client.get(
-        "/admin/api/questions?status=hepsi", headers={"Authorization": "Bearer dogru-anahtar"}
+        "/admin/api/questions?status=hepsi"
     )
     assert r.status_code == 422
 
@@ -162,7 +153,6 @@ def question_faq(client, monkeypatch):
 
     from app.core.database import get_db
 
-    monkeypatch.setenv("ADMIN_TOKEN", "dogru-anahtar")
     item = SimpleNamespace(id=7, answer="Bot cevabı", is_approved=False, is_manual=False)
     logs = {
         1: SimpleNamespace(id=1, faq_id=None),  # cevaplanamamış, başlığı yok
@@ -187,7 +177,7 @@ def question_faq(client, monkeypatch):
     })
     main.app.dependency_overrides[get_db] = lambda: db
     yield SimpleNamespace(item=item, created=created, db=db,
-                          headers={"Authorization": "Bearer dogru-anahtar"})
+                          headers={})
     main.app.dependency_overrides.pop(get_db, None)
 
 

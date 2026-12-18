@@ -1,5 +1,7 @@
 """API testleri: Groq, embedding ve veritabanı taklit edilir (ağ gerektirmez)."""
 
+from types import SimpleNamespace
+
 import groq
 import httpx
 import pytest
@@ -24,12 +26,17 @@ def client(monkeypatch):
     monkeypatch.setattr(chat, "rewrite_question",
                         lambda q, h: q if not h else "Makine Mühendisliği için İME kontenjanı kaç?")
     monkeypatch.setattr(chat, "chat_rate_limiter", SlidingWindowRateLimiter([(60, 100)]))
+    # SSS'de aynı soru yok (varsayılan); SSS'den cevap testleri bunu değiştirir
+    faq_checks = []
+    monkeypatch.setattr(chat, "find_faq_answer",
+                        lambda db, q, vec, use_llm=True: faq_checks.append((q, use_llm)) and None)
     suggested_for = []  # suggest_faq'a gelen vektörler; varsayılan: öneri yok
     monkeypatch.setattr(chat, "suggest_faq", lambda db, vec: suggested_for.append(vec) or [])
     main.app.dependency_overrides[get_db] = lambda: None
     c = TestClient(main.app)  # 'with' yok: gece zamanlayıcısı başlamaz
     c.logged = logged
     c.suggested_for = suggested_for
+    c.faq_checks = faq_checks
     yield c
     main.app.dependency_overrides.clear()
 
@@ -42,8 +49,10 @@ def _groq_error(cls, status):
 def test_chat_returns_answer_and_logs_question(client):
     r = client.post("/chat", json={"question": "  AGNO kaç olmalı?  "})
     assert r.status_code == 200
-    assert r.json() == ANSWER
+    # Kaynak, metinde parantez içinde değil yalnızca "Kaynak:" satırında (sources) gösterilir
+    assert r.json() == {**ANSWER, "answer": "AGNO en az 2.5 olmalıdır."}
     assert client.logged and client.logged[0][0] == "AGNO kaç olmalı?"  # kırpılmış hâli
+    assert client.logged[0][1]["answer"] == ANSWER["answer"]  # kayıtta kaynaklı metin kalır
 
 
 @pytest.mark.parametrize("question", ["", "x" * 501])
@@ -110,7 +119,8 @@ def test_question_is_searched_and_logged_as_rewritten(client, monkeypatch):
     monkeypatch.setattr(chat, "embed_query", lambda q: searched.append(q) or [0.0] * 1024)
     monkeypatch.setattr(chat, "rewrite_question", lambda q, h: "Başvuru formunu ne zamana teslim etmeliyim?")
     client.post("/chat", json={"question": "başvuru formunu ne zmana teslm etmeleyim"})
-    assert searched == ["Başvuru formunu ne zamana teslim etmeliyim?"]
+    # Önce yazıldığı gibi SSS'de aranır (birebir), sonra düzeltilmiş hâliyle
+    assert searched == ["başvuru formunu ne zmana teslm etmeleyim", "Başvuru formunu ne zamana teslim etmeliyim?"]
     assert client.logged[0][0] == "Başvuru formunu ne zamana teslim etmeliyim?"
 
 
@@ -146,10 +156,10 @@ def test_ui_files_are_revalidated():
     import app.main as main
 
     client = TestClient(main.app)
-    r = client.get("/static/admin.js")
+    r = client.get("/static/app.js")
     assert r.headers["cache-control"] == "no-cache"
     etag = r.headers["etag"]
-    assert client.get("/static/admin.js", headers={"If-None-Match": etag}).status_code == 304
+    assert client.get("/static/app.js", headers={"If-None-Match": etag}).status_code == 304
     assert client.get("/").headers["cache-control"] == "no-cache"
     assert "cache-control" not in client.get("/health").headers
 
@@ -249,3 +259,53 @@ def test_chat_owner_key_falls_back_to_ip():
     assert chat.chat_owner_key(req([("x-client-id", "abc")])) == "id:abc"
     assert chat.chat_owner_key(req([])) == "ip:10.0.0.1"
     assert chat.chat_owner_key(req([("x-client-id", "x" * 65)])) == "ip:10.0.0.1"
+
+
+FAQ_ITEM_ANSWER = {"answer": "AGNO'nuzun en az 2.50 olması gerekir. (İME Uygulama Yönergesi, Madde 11(2)-c)",
+                   "sources": ["İME Uygulama Yönergesi, Madde 11(2)-c"], "templates": [],
+                   "source_document_ids": [6], "linked_templates": [], "faq_id": 5, "from_faq": True}
+
+
+def _no_generation(*a, **kw):
+    raise AssertionError("SSS'de cevap varken yeni cevap üretilmemeli")
+
+
+def test_exact_faq_question_is_answered_without_llm(client, monkeypatch):
+    item = SimpleNamespace(id=5)
+    monkeypatch.setattr(chat, "find_faq_answer", lambda db, q, vec, use_llm=True: None if use_llm else item)
+    monkeypatch.setattr(chat, "faq_chat_response", lambda db, it, q: dict(FAQ_ITEM_ANSWER))
+    monkeypatch.setattr(chat, "rewrite_question", _no_generation)
+    monkeypatch.setattr(chat, "generate_chat_response", _no_generation)
+    data = client.post("/chat", json={"question": "AGNO şartı nedir?"}).json()
+    assert data["answer"].startswith("AGNO'nuzun en az 2.50") and data["from_faq"] is True
+    assert "faq_id" not in data and "linked_templates" not in data  # yalnızca kayıt için
+    assert client.logged[0][1]["faq_id"] == 5  # kayıt SSS başlığına bağlanır
+
+
+def test_rewritten_question_matching_faq_skips_generation(client, monkeypatch):
+    checks = []
+    item = SimpleNamespace(id=5)
+
+    def find(db, q, vec, use_llm=True):
+        checks.append((q, use_llm))
+        return item if use_llm else None
+
+    monkeypatch.setattr(chat, "find_faq_answer", find)
+    monkeypatch.setattr(chat, "faq_chat_response", lambda db, it, q: dict(FAQ_ITEM_ANSWER))
+    monkeypatch.setattr(chat, "rewrite_question", lambda q, h: "İME için AGNO şartı nedir?")
+    monkeypatch.setattr(chat, "generate_chat_response", _no_generation)
+    data = client.post("/chat", json={"question": "agno sartı ne"}).json()
+    assert data["from_faq"] is True
+    assert checks == [("agno sartı ne", False), ("İME için AGNO şartı nedir?", True)]
+
+
+def test_follow_up_and_multi_part_questions_are_not_matched_before_rewrite(client, monkeypatch):
+    history = [{"question": "Bilgisayar Mühendisliği için İME kontenjanı kaç?", "answer": "40"}]
+    client.post("/chat", json={"question": "Peki Makine'de?", "history": history})
+    # Takip sorusu yazıldığı gibi aranmaz, yalnızca bağımsız hâliyle
+    assert client.faq_checks == [("Makine Mühendisliği için İME kontenjanı kaç?", True)]
+
+    client.faq_checks.clear()
+    monkeypatch.setattr(chat, "rewrite_question", lambda q, h: "Devamsızlık kaç gün?\nSon başvuru ne zaman?")
+    client.post("/chat", json={"question": "devamsızlık ve son başvuru"})
+    assert client.faq_checks == [("devamsızlık ve son başvuru", False)]  # çok parçalı: SSS'de aranmaz

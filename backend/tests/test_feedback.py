@@ -45,6 +45,9 @@ def session(monkeypatch):
     )
     main.app.dependency_overrides[get_db] = lambda: db
     monkeypatch.setattr(feedback, "feedback_rate_limiter", SlidingWindowRateLimiter([(3600, 2)]))
+    # Bildirim gerçek veritabanına/SMTP'ye gitmesin; çağrıldığı kaydedilir
+    db.notified = []
+    monkeypatch.setattr(feedback, "notify_feedback_pending", lambda url: db.notified.append(url))
     yield db
     main.app.dependency_overrides.clear()
 
@@ -54,11 +57,11 @@ def client(session):
     return TestClient(main.app)
 
 
-def test_negative_feedback_is_stored_with_masked_text(client, session):
+def test_error_report_is_stored_masked_and_notified(client, session):
     res = client.post(
         "/chat/feedback",
         json={
-            "rating": "kotu",
+            "rating": "hata",
             "reason": "eksik",
             "comment": "Bana ali@ornek.com adresinden yazın",
             "question": "Devamsızlık kaç gün?",
@@ -68,29 +71,33 @@ def test_negative_feedback_is_stored_with_masked_text(client, session):
     assert res.status_code == 201
     assert session.committed
     row = session.added[0]
-    assert row.rating == "kotu" and row.reason == "eksik"
+    assert row.rating == "hata" and row.reason == "eksik"
+    assert row.question == "Devamsızlık kaç gün?" and row.answer == "5 gün."
     assert "ali@ornek.com" not in row.comment
+    # Kayıttan sonra yöneticiye e-posta bildirimi denenir (saat dışındaysa sonra gider)
+    assert session.notified == ["http://testserver/admin"]
 
 
-def test_reason_is_dropped_for_positive_feedback(client, session):
-    res = client.post("/chat/feedback", json={"rating": "iyi", "reason": "yanlis"})
+def test_reason_is_dropped_for_general_feedback(client, session):
+    res = client.post("/chat/feedback", json={"rating": "genel", "reason": "yanlis", "comment": "Güzel"})
     assert res.status_code == 201
-    assert session.added[0].reason is None
+    assert session.added[0].reason is None and session.notified
 
 
 def test_general_feedback_needs_text(client, session):
     assert client.post("/chat/feedback", json={"rating": "genel", "comment": "  "}).status_code == 422
-    assert not session.added
+    assert not session.added and not session.notified
 
 
-def test_unknown_rating_is_rejected(client):
-    assert client.post("/chat/feedback", json={"rating": "harika"}).status_code == 422
+@pytest.mark.parametrize("rating", ["harika", "iyi", "kotu"])  # beğen/beğenme kaldırıldı
+def test_unknown_rating_is_rejected(client, rating):
+    assert client.post("/chat/feedback", json={"rating": rating}).status_code == 422
 
 
 def test_feedback_rate_limit(client):
     for _ in range(2):
-        assert client.post("/chat/feedback", json={"rating": "iyi"}).status_code == 201
-    assert client.post("/chat/feedback", json={"rating": "iyi"}).status_code == 429
+        assert client.post("/chat/feedback", json={"rating": "hata"}).status_code == 201
+    assert client.post("/chat/feedback", json={"rating": "hata"}).status_code == 429
 
 
 def test_templates_list(client):

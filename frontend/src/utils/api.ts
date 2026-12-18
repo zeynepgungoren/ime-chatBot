@@ -18,6 +18,8 @@ export type ChatResponse = {
   sources: string[]
   templates: Template[]
   forward?: ForwardOffer
+  /** Cevap, SSS'de yayımlanmış aynı sorunun cevabından verildi */
+  from_faq?: boolean
 }
 
 export type CalendarEvent = { date: string; title: string }
@@ -108,7 +110,7 @@ export const api = {
   forward: (offer: ForwardOffer, email: string | null) =>
     postJson<{ detail: string; id: number }>('/chat/forward', { ...offer, email }),
   feedback: (data: {
-    rating: 'iyi' | 'kotu' | 'genel'
+    rating: 'hata' | 'genel'
     reason?: string | null
     comment?: string | null
     question?: string
