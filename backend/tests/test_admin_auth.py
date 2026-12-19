@@ -15,9 +15,10 @@ import app.api.deps as deps
 import app.api.routes.admin_auth as admin_auth
 import app.main as main
 import app.services.admin_auth_service as auth
+from app.core import config
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
-from app.models.document import AdminSession, AdminToken, AdminUser
+from app.models.document import AdminAuditLog, AdminSession, AdminToken, AdminUser
 
 H = {"X-Requested-With": "ime-admin"}
 PASSWORD = "Uzun-ve-guclu-sifre-42"
@@ -26,7 +27,7 @@ PASSWORD = "Uzun-ve-guclu-sifre-42"
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    tables = [AdminUser.__table__, AdminSession.__table__, AdminToken.__table__]
+    tables = [AdminUser.__table__, AdminSession.__table__, AdminToken.__table__, AdminAuditLog.__table__]
     AdminUser.metadata.create_all(engine, tables=tables)
     session = sessionmaker(bind=engine)()
     yield session
@@ -344,3 +345,43 @@ def test_other_admin_can_reset_lost_totp(client, db):
     assert r.status_code == 200 and r.json()["totp_enabled"] is False
     assert auth.user_for_session(db, other_session) is None
     assert "totp_required" not in _login(TestClient(main.app, headers=H), email="komisyon@balikesir.edu.tr").json()
+
+
+# ---------------------------------------------- zorunlu 2FA ve işlem kaydı
+
+
+def test_panel_closed_until_totp_is_set_up(client, db, monkeypatch):
+    monkeypatch.setattr(config, "REQUIRE_ADMIN_2FA", True)
+    user = _user(db)
+    assert _login(client).json()["must_set_up_2fa"] is True
+    for method, path in (("get", "/users"), ("get", "/questions"), ("get", "/audit"), ("post", "/nightly/run")):
+        assert getattr(client, method)(f"/admin/api{path}").status_code == 403, path
+    assert client.post("/admin/api/auth/password", json={
+        "current_password": PASSWORD, "new_password": PASSWORD + "x"}).status_code == 403
+
+    client.post("/admin/api/auth/totp/setup")
+    code = auth.totp_code(user.totp_secret, auth.current_step())
+    r = client.post("/admin/api/auth/totp/enable", json={"code": code})
+    assert r.status_code == 200 and r.json()["user"]["must_set_up_2fa"] is False
+    assert client.get("/admin/api/users").status_code == 200
+
+
+def test_audit_records_who_did_what(client, db):
+    _user(db)
+    other = _user(db, email="komisyon@balikesir.edu.tr", name="Komisyon")
+    _login(client)
+    assert client.patch(f"/admin/api/users/{other.id}", json={"is_active": False}).status_code == 200
+    assert client.delete(f"/admin/api/users/{other.id}").status_code == 200
+    data = client.get("/admin/api/audit?limit=2").json()
+    assert data["total"] == 3 and len(data["items"]) == 2
+    assert data["items"][0] | {"id": 0, "created_at": ""} == {
+        "id": 0, "created_at": "", "user": "Danışman", "action": "Yönetici sildi",
+        "target": "komisyon@balikesir.edu.tr"}
+    assert PASSWORD not in str(data)
+
+
+def test_spoofed_host_cannot_steer_reset_link(client, db):
+    _user(db)
+    r = client.post("/admin/api/auth/forgot", json={"email": "danisman@balikesir.edu.tr"},
+                    headers={"Host": "kotu-site.example"})
+    assert r.status_code == 400 and client.sent == []

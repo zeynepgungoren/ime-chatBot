@@ -5,16 +5,19 @@ ekleme ve pasif yapma. Hesap yönetimi tüm yöneticilere açıktır.
 """
 
 from datetime import datetime
+from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 
 from app.api.deps import (
     ADMIN_COOKIE,
     CurrentAdmin,
     DbSession,
+    SignedInAdmin,
     client_ip,
     failed_account_logins,
     failed_admin_logins,
+    must_set_up_2fa,
     require_admin_request,
 )
 from app.api.schemas import (
@@ -32,6 +35,7 @@ from app.core import config
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import AdminUser
 from app.services import admin_auth_service as auth
+from app.services import audit_service as audit
 from app.services.forward_service import is_valid_email
 
 router = APIRouter(prefix="/admin/api", tags=["yönetici girişi"], dependencies=[Depends(require_admin_request)])
@@ -76,6 +80,7 @@ def _count_failure(ip: str, email: str) -> None:
 
 
 def _start_session(request: Request, response: Response, db, user: AdminUser) -> dict:
+    audit.record(db, user, "Giriş yaptı")
     token = auth.create_session(db, user)
     response.set_cookie(
         ADMIN_COOKIE, token, max_age=auth.SESSION_HOURS * 3600, path="/admin",
@@ -123,11 +128,12 @@ def logout(request: Request, response: Response, db: DbSession):
 
 
 def _me_dict(user: AdminUser) -> dict:
-    return {**_user_dict(user), "recovery_codes_left": auth.recovery_codes_left(user)}
+    return {**_user_dict(user), "recovery_codes_left": auth.recovery_codes_left(user),
+            "must_set_up_2fa": must_set_up_2fa(user)}
 
 
 @router.get("/auth/me")
-def me(user: CurrentAdmin):
+def me(user: SignedInAdmin):
     return _me_dict(user)
 
 
@@ -135,7 +141,7 @@ def me(user: CurrentAdmin):
 
 
 @router.post("/auth/totp/setup")
-def totp_setup(user: CurrentAdmin, db: DbSession):
+def totp_setup(user: SignedInAdmin, db: DbSession):
     """QR kod ve elle girilecek anahtar; kod doğrulanana kadar açılmaz."""
     try:
         return auth.begin_totp_setup(db, user)
@@ -144,11 +150,13 @@ def totp_setup(user: CurrentAdmin, db: DbSession):
 
 
 @router.post("/auth/totp/enable")
-def totp_enable(payload: AdminTotpCode, user: CurrentAdmin, db: DbSession):
+def totp_enable(payload: AdminTotpCode, user: SignedInAdmin, db: DbSession):
     try:
         codes = auth.enable_totp(db, user, payload.code)
     except auth.AuthError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
+    audit.record(db, user, "Doğrulama uygulamasını açtı")
+    db.commit()
     return {"recovery_codes": codes, "user": _me_dict(user)}
 
 
@@ -163,6 +171,8 @@ def totp_disable(payload: AdminTotpDisable, request: Request, user: CurrentAdmin
         _count_failure(ip, str(user.email))
         raise HTTPException(status_code=400, detail="Şifre ya da doğrulama kodu hatalı.")
     auth.disable_totp(db, user)
+    audit.record(db, user, "Doğrulama uygulamasını kapattı")
+    db.commit()
     return _me_dict(user)
 
 
@@ -175,6 +185,8 @@ def change_password(payload: AdminChangePassword, request: Request, user: Curren
         )
     except auth.AuthError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
+    audit.record(db, user, "Şifresini değiştirdi")
+    db.commit()
     return {"detail": "Şifreniz değiştirildi. Diğer cihazlardaki oturumlar kapatıldı."}
 
 
@@ -182,9 +194,12 @@ def change_password(payload: AdminChangePassword, request: Request, user: Curren
 
 
 @router.post("/auth/forgot")
-def forgot_password(payload: AdminEmail, request: Request, db: DbSession):
+def forgot_password(
+    payload: AdminEmail, request: Request, db: DbSession, background_tasks: BackgroundTasks
+):
     """Kayıtlı ve etkin bir hesapsa sıfırlama bağlantısı e-postayla gider. Cevap her
-    durumda aynıdır (hangi adreslerin kayıtlı olduğu anlaşılmasın)."""
+    durumda aynıdır (hangi adreslerin kayıtlı olduğu anlaşılmasın); e-posta da cevaptan
+    sonra gönderilir, yoksa kayıtlı adreste cevabın gecikmesi bunu ele verirdi."""
     if reset_requests.check(client_ip(request)) is not None:
         raise HTTPException(status_code=429, detail="Çok fazla istek. Lütfen daha sonra tekrar deneyin.")
     email = auth.normalize_email(payload.email)
@@ -192,16 +207,22 @@ def forgot_password(payload: AdminEmail, request: Request, db: DbSession):
     if user is not None and user.is_active:
         purpose = auth.PURPOSE_RESET if user.password_hash else auth.PURPOSE_INVITE
         token = auth.create_link_token(db, user, purpose)
-        auth.send_link_email(user, auth.link_url(str(request.base_url), token), purpose)
+        # Oturum kapandıktan sonra çalışır: veritabanı nesnesi değil, kopyası verilir
+        recipient = SimpleNamespace(email=str(user.email), name=str(user.name))
+        background_tasks.add_task(
+            auth.send_link_email, recipient, auth.link_url(str(request.base_url), token), purpose
+        )
     return {"detail": "Adres kayıtlıysa şifre sıfırlama bağlantısı e-postayla gönderildi."}
 
 
 @router.post("/auth/set-password")
 def set_password(payload: AdminSetPassword, db: DbSession):
     try:
-        auth.set_password_with_token(db, payload.token, payload.password)
+        user = auth.set_password_with_token(db, payload.token, payload.password)
     except auth.AuthError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
+    audit.record(db, user, "E-postadaki bağlantıyla şifre belirledi")
+    db.commit()
     return {"detail": "Şifreniz belirlendi. Şimdi giriş yapabilirsiniz."}
 
 
@@ -238,6 +259,7 @@ def create_user(payload: AdminUserCreate, request: Request, user: CurrentAdmin, 
         raise HTTPException(status_code=409, detail="Bu e-posta adresiyle bir yönetici zaten var.")
     new = AdminUser(email=email, name=payload.name.strip(), is_active=True, created_at=datetime.utcnow())
     db.add(new)
+    audit.record(db, user, "Yönetici ekledi", email)
     db.commit()
     return _send_link(request, db, new, user)
 
@@ -248,6 +270,8 @@ def send_user_link(user_id: int, request: Request, user: CurrentAdmin, db: DbSes
     target = _get_user(db, user_id)
     if not target.is_active:
         raise HTTPException(status_code=409, detail="Pasif hesaba bağlantı gönderilemez.")
+    audit.record(db, user, "Şifre bağlantısı gönderdi", str(target.email))
+    db.commit()
     return _send_link(request, db, target, user)
 
 
@@ -260,6 +284,7 @@ def reset_user_totp(user_id: int, user: CurrentAdmin, db: DbSession):
         raise HTTPException(status_code=409, detail="Kendi doğrulamanızı buradan sıfırlayamazsınız.")
     auth.disable_totp(db, target)
     auth.end_all_sessions(db, target.id)
+    audit.record(db, user, "Doğrulama uygulamasını sıfırladı", str(target.email))
     db.commit()
     return _user_dict(target)
 
@@ -271,10 +296,14 @@ def update_user(user_id: int, payload: AdminUserUpdate, user: CurrentAdmin, db: 
         raise HTTPException(status_code=409, detail="Kendi hesabınızı pasif yapamazsınız.")
     if payload.name is not None:
         target.name = payload.name.strip()
+        audit.record(db, user, "Yönetici adını değiştirdi", str(target.email))
     if payload.is_active is not None:
         target.is_active = payload.is_active
         if not payload.is_active:
             auth.end_all_sessions(db, target.id)  # Açık oturumları hemen kapanır
+        audit.record(
+            db, user, "Hesabı etkinleştirdi" if payload.is_active else "Hesabı pasif yaptı", str(target.email)
+        )
     db.commit()
     return _user_dict(target)
 
@@ -285,6 +314,7 @@ def delete_user(user_id: int, user: CurrentAdmin, db: DbSession):
     if target.id == user.id:
         raise HTTPException(status_code=409, detail="Kendi hesabınızı silemezsiniz.")
     auth.end_all_sessions(db, target.id)
+    audit.record(db, user, "Yönetici sildi", str(target.email))
     db.delete(target)
     db.commit()
     return {"detail": "Yönetici silindi."}

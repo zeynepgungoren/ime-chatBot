@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.core import config
 from app.core.database import SessionLocal
-from app.core.mailer import EmailNotConfigured, send_email
+from app.core.mailer import EmailNotConfigured, describe_error, send_email
 from app.models.document import FaqItem, ForwardedQuestion, QuestionLog
 from app.services.faq_service import (
     canonicalize_question,
@@ -184,8 +184,8 @@ def notify_advisor_pending(admin_url: str | None = None, now: datetime | None = 
                 send_email(to, subject, advisor_email_body(questions, admin_url))
             except EmailNotConfigured:
                 return 0
-            except Exception:
-                logger.exception("Danışmana yeni soru bildirimi gönderilemedi")
+            except Exception as exc:
+                logger.error("Danışmana yeni soru bildirimi gönderilemedi: %s", describe_error(exc))
                 return 0
             sent_at = datetime.utcnow()
             for item in items:
@@ -241,8 +241,8 @@ def notify_student(item: ForwardedQuestion, answer: str) -> None:
         item.email_error = "E-posta ayarları (SMTP) tanımlı değil."
         return
     except Exception as exc:
-        logger.exception("Cevap e-postası gönderilemedi (soru %s)", item.id)
-        item.email_error = f"{exc.__class__.__name__}: {exc}"[:500]
+        item.email_error = describe_error(exc)
+        logger.error("Cevap e-postası gönderilemedi (soru %s): %s", item.id, item.email_error)
         return
     item.email_sent_at = datetime.utcnow()
     item.email_error = None

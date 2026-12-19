@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core import config
 from app.core.database import SessionLocal
-from app.core.mailer import EmailNotConfigured, send_email
+from app.core.mailer import EmailNotConfigured, describe_error, send_email
 from app.models.document import AnswerFeedback
 from app.services.forward_service import in_notify_hours
 
@@ -117,8 +117,8 @@ def notify_feedback_pending(admin_url: str | None = None, now: datetime | None =
                 send_email(to, subject, body)
             except EmailNotConfigured:
                 return 0
-            except Exception:
-                logger.exception("Geri bildirim e-postası gönderilemedi")
+            except Exception as exc:
+                logger.error("Geri bildirim e-postası gönderilemedi: %s", describe_error(exc))
                 return 0
             sent_at = datetime.utcnow()
             for item in items:

@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, CheckCircle2, CircleHelp, Inbox, MessageSquareText, MoonStar, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, ArrowRight, CheckCircle2, CircleHelp, Inbox, ListChecks, MessageSquareText, MoonStar, ShieldAlert } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useAdmin, type PageKey } from '../AdminApp'
 import { adminApi, AdminApiError, fmtRelative, type Summary } from '../api'
@@ -24,7 +24,7 @@ export function OverviewPage() {
   const last14 = data.daily.reduce((n, d) => n + d.total, 0)
 
   // Yapılacaklar: yöneticinin bakması gereken işler, en önemlisi önce
-  const todos: { key: string; icon: ReactNode; text: ReactNode; page: PageKey; tone: 'danger' | 'warn' | 'brand' }[] = []
+  const todos: { key: string; icon: ReactNode; text: ReactNode; page: PageKey; filter?: string; tone: 'danger' | 'warn' | 'brand' }[] = []
   if (data.forwarded_pending)
     todos.push({
       key: 'fw',
@@ -39,6 +39,15 @@ export function OverviewPage() {
       icon: <MessageSquareText size={20} />,
       text: <><strong>{data.feedback_unread}</strong> okunmamış hata bildirimi / geri bildirim</>,
       page: 'feedback',
+      tone: 'warn',
+    })
+  if (data.faq.awaiting)
+    todos.push({
+      key: 'faq',
+      icon: <ListChecks size={20} />,
+      text: <><strong>{data.faq.awaiting}</strong> yeni SSS başlığı onayınızı bekliyor</>,
+      page: 'questions',
+      filter: 'awaiting',
       tone: 'warn',
     })
   if (run?.has_error)
@@ -64,7 +73,7 @@ export function OverviewPage() {
               <li key={t.key}>
                 <button
                   type="button"
-                  onClick={() => go(t.page)}
+                  onClick={() => go(t.page, t.filter)}
                   className="group flex w-full items-center gap-3 rounded-2xl border border-line px-4 py-3 text-left text-[15px] text-ink transition hover:border-brand"
                 >
                   <span

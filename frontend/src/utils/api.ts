@@ -14,6 +14,8 @@ export type FaqItem = {
 export type ForwardOffer = { question: string; token: string }
 
 export type ChatResponse = {
+  /** Sorunun kaydedilen (düzeltilmiş, kişisel verisi gizlenmiş) hâli */
+  logged_question?: string
   answer: string
   sources: string[]
   templates: Template[]

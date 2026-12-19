@@ -1,0 +1,4 @@
+# Linux sunucuda çalışan dosyalar: Windows'ta CRLF'ye çevrilirse bozulur
+*.sh text eol=lf
+Dockerfile text eol=lf
+deploy/Caddyfile text eol=lf

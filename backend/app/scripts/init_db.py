@@ -44,6 +44,12 @@ def create_tables():
             text("ALTER TABLE faq_items ADD COLUMN IF NOT EXISTS kb_fingerprint VARCHAR(64)")
         )
         conn.execute(
+            text(
+                "ALTER TABLE faq_items "
+                "ADD COLUMN IF NOT EXISTS awaiting_approval BOOLEAN NOT NULL DEFAULT FALSE"
+            )
+        )
+        conn.execute(
             text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS published_at DATE")
         )
         # Hiç doldurulmayan eski sütun

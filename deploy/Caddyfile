@@ -1,0 +1,9 @@
+# PUBLIC_BASE_URL https://alanadi biçimindedir; sertifikayı Caddy kendisi alır ve
+# yeniler, http:// ile gelenleri https'ye yönlendirir.
+{$PUBLIC_BASE_URL} {
+	encode zstd gzip
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy app:8000
+}

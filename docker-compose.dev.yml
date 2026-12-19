@@ -8,7 +8,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
       # Bilgisayarda kurulu bir PostgreSQL 5432 kullanıyorsa .env POSTGRES_PORT ile değiştirin
-      - "${POSTGRES_PORT:-5432}:5432"
+      # 127.0.0.1: yalnızca bu bilgisayardan erişilir (Docker güvenlik duvarını atlayabilir)
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - ime_pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro

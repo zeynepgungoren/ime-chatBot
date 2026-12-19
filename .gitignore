@@ -149,8 +149,17 @@ activemq-data/
 # SageMath parsed files
 *.sage.py
 
+# Veritabanı yedekleri: öğrenci verisi içerir
+*.dump
+*.dump.part
+*.sql.gz
+backups/
+ime-backups/
+
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -158,7 +167,6 @@ venv/
 ENV/
 env.bak/
 venv.bak/
-
 # Conda environments
 conda-meta/
 

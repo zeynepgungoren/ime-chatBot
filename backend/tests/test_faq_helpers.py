@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from app.services.faq_service import (
     CATEGORIES,
     categorize,
@@ -338,3 +340,22 @@ def test_cluster_new_logs_skips_log_deleted_during_run():
     assert stats["processed_logs"] == 2
     # İşlenen her kayıt hemen kalıcı olarak kaydedilir
     assert events == ["commit", "db-commit", "stale", "rollback", "commit", "db-commit"]
+
+@pytest.mark.parametrize("number", [
+    "201813709012", "no201813709012", "2018 1370 9012", "201-813-709-012", "123 456 789 01",
+    "05321234567", "0532.123.45.67", "+90 532 123 45 67", "(0532) 123 45 67",
+    "TR12 0001 0002 0003 0004 0005 06", "TR120001000200030004000506", "ayse.y@ogr.balikesir.edu.tr",
+])
+def test_mask_personal_data_formats(number):
+    masked = mask_personal_data(f"Bilgim {number} onaylandı mı?")
+    assert "[gizlendi]" in masked
+    assert not any(c.isdigit() for c in masked) and "@" not in masked
+
+
+@pytest.mark.parametrize("text", [
+    "2026-2027 2027-2028 yılları", "15.01.2027 22.01.2027 arası", "15 01 2027 ile 22 01 2027",
+    "2027-01-15 2027-01-22 arası", "15/01/2027 - 22/01/2027", "AGNO 2.45, 3 gün raporlu 4 gün izinli",
+    "Bölüm telefonu 0266 612 11 94", "Madde 11 (2) 40 15 30 kişi", "08:00-17:00 arası 240 AKTS",
+])
+def test_mask_personal_data_keeps_ordinary_numbers(text):
+    assert mask_personal_data(text) == text

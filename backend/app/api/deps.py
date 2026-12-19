@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from app.core import config
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.document import AdminUser
@@ -14,8 +15,8 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 
 def client_ip(request: Request) -> str:
-    # Not: Bir ters vekil (nginx, Caddy vb.) arkasında çalışırken gerçek IP
-    # X-Forwarded-For'dan, yalnızca güvenilen vekil için okunmalıdır.
+    # Yayında Caddy'nin ilettiği gerçek IP'dir: uvicorn --proxy-headers ile çalışır
+    # (Dockerfile). Başka bir vekil kullanılırsa yalnızca ona güvenilmelidir.
     return request.client.host if request.client else "bilinmiyor"
 
 
@@ -36,12 +37,29 @@ def require_admin_request(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Geçersiz istek.")
 
 
-def require_admin(request: Request, db: DbSession) -> AdminUser:
-    """Giriş yapmış ve hesabı etkin yönetici; yoksa 401."""
+def must_set_up_2fa(user: AdminUser) -> bool:
+    return config.REQUIRE_ADMIN_2FA and not user.totp_enabled
+
+
+def require_signed_in(request: Request, db: DbSession) -> AdminUser:
+    """Giriş yapmış ve hesabı etkin yönetici; yoksa 401. Doğrulama uygulaması kurulu
+    olmayabilir: yalnızca kurulum ve "ben kimim" uçları için."""
     require_admin_request(request)
     user = user_for_session(db, request.cookies.get(ADMIN_COOKIE))
     if user is None:
         raise HTTPException(status_code=401, detail="Oturum açmanız gerekiyor.")
+    return user
+
+
+SignedInAdmin = Annotated[AdminUser, Depends(require_signed_in)]
+
+
+def require_admin(user: SignedInAdmin) -> AdminUser:
+    """Paneli kullanabilen yönetici: girişi yapmış ve doğrulama uygulamasını kurmuş."""
+    if must_set_up_2fa(user):
+        raise HTTPException(
+            status_code=403, detail="Devam etmek için doğrulama uygulamasını kurmanız gerekiyor."
+        )
     return user
 
 

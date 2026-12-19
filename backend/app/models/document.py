@@ -68,6 +68,9 @@ class FaqItem(Base):
     question_embedding = Column(Vector(1024), nullable=True)
     ask_count = Column(Integer, default=1, nullable=False)  # Bu başlığa düşen soru sayısı
     is_approved = Column(Boolean, default=False, nullable=False)  # False: listede gizli
+    # Gece görevinin açtığı başlık yönetici onaylayana ya da reddedene kadar True (ve gizli):
+    # soru metninde kalmış bir isim onaysız yayımlanmasın
+    awaiting_approval = Column(Boolean, default=False, nullable=False)
     # True: cevabı yönetici yazdı. Gece görevi bu cevabı yeniden üretmez ve başlığı
     # silmez; dayandığı belge değişirse yalnızca "gözden geçirilmeli" diye işaretlenir.
     is_manual = Column(Boolean, default=False, nullable=False)
@@ -83,7 +86,8 @@ class FaqItem(Base):
 
 
 class QuestionLog(Base):
-    """Sorulan her soru ve verilen cevap. Gizlidir, silinmez; SSS bundan derlenir."""
+    """Sorulan her soru ve verilen cevap. Gizlidir; SSS bundan derlenir.
+    QUESTION_RETENTION_DAYS gün sonra silinir."""
 
     __tablename__ = "question_logs"
 
@@ -226,3 +230,19 @@ class AdminToken(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
+
+
+class AdminAuditLog(Base):
+    """Yöneticilerin yaptığı işlemler: kim, ne zaman, neyi değiştirdi.
+
+    Öğrencinin yazdığı metin kaydedilmez (silinen bir soru burada kalmasın); yalnızca
+    kayıt numarası yazılır. Yönetici silinse de kaydı adıyla kalır."""
+
+    __tablename__ = "admin_audit_log"
+
+    id = Column(Integer, primary_key=True, index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    user_id = Column(Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_name = Column(String(120), nullable=False)
+    action = Column(String(120), nullable=False)
+    target = Column(String(300), nullable=True)

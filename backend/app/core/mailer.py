@@ -6,6 +6,7 @@ bildirilmesi.
 """
 
 import os
+import re
 import smtplib
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, parseaddr
@@ -19,6 +20,14 @@ NO_REPLY_DISPLAY_NAME = "İME Asistanı (yanıtlamayınız)"
 
 class EmailNotConfigured(RuntimeError):
     pass
+
+
+def describe_error(exc: Exception) -> str:
+    """Gönderim hatasının günlüğe ve veritabanına yazılacak hâli. SMTP hataları alıcının
+    adresini içerir (ör. SMTPRecipientsRefused); adresler gizlenir. Aynı nedenle bu
+    hatalar logger.exception ile değil, bu metinle kaydedilmelidir."""
+    text = re.sub(r"[^\s@<>'\"{}(),;:]+@[^\s@<>'\"{}(),;:]+", "[gizlendi]", str(exc))
+    return f"{exc.__class__.__name__}: {text}"[:500]
 
 
 def smtp_configured() -> bool:
