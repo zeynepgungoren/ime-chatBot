@@ -135,7 +135,7 @@ function BotMessage({ m, active }: { m: Exclude<Message, { role: 'user' }>; acti
               )}
               {m.data.forward && <ForwardBox offer={m.data.forward} active={active} />}
             </div>
-            <AnswerActions question={m.question} answer={m.data.answer} />
+            <AnswerActions question={m.data.logged_question ?? m.question} answer={m.data.answer} />
           </>
         )}
       </div>
@@ -299,7 +299,8 @@ export function Chat() {
         </div>
       </form>
       <p className="m-0 shrink-0 text-center text-[13px] text-muted">
-        Bu asistan bilgilendirme amaçlıdır; resmi kararlar için İME Komisyonu'na başvurun. Sorular anonim saklanır.{' '}
+        Bilgilendirme amaçlıdır; resmi kararlar için İME Komisyonu'na başvurun. Ad, numara, not ve ücret bilginizi yazmayın:
+        sorular kaydedilir ve yurt dışında (Groq yapay zekâ) işlenir.{' '}
         <button type="button" onClick={() => setFeedbackOpen(true)} className="font-semibold text-brand underline underline-offset-2">
           Geri bildirim ver
         </button>

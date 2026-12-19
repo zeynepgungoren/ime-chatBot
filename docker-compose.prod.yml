@@ -1,0 +1,67 @@
+# Yayın ortamı: Caddy (HTTPS) -> uygulama -> PostgreSQL. Kurulum: deploy/README.md
+name: ime-prod
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?.env dosyasinda POSTGRES_USER yok}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env dosyasinda POSTGRES_PASSWORD yok}
+      POSTGRES_DB: ${POSTGRES_DB:?.env dosyasinda POSTGRES_DB yok}
+    # Port açılmaz: veritabanına yalnızca bu dosyadaki servisler ulaşır
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      TZ: Europe/Istanbul # gece görevinin saati
+    depends_on:
+      db: { condition: service_healthy }
+    volumes:
+      - model_cache:/cache/huggingface # bge-m3 bir kez iner
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    logging: *logging
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?.env dosyasinda PUBLIC_BASE_URL yok (https://...)}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # HTTPS sertifikaları
+      - caddy_config:/config
+    depends_on:
+      app: { condition: service_healthy }
+    logging: *logging
+
+volumes:
+  pgdata:
+  model_cache:
+  caddy_data:
+  caddy_config:

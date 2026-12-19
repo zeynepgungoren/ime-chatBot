@@ -15,22 +15,25 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import suppress
 from datetime import datetime, timedelta
 
 from app.core.database import SessionLocal
-from app.core.mailer import send_email, smtp_configured
+from app.core.mailer import describe_error, send_email, smtp_configured
 from app.models.document import NightlyRun
 from app.services.faq_service import rebuild_faq
 from app.services.ingest.sss import ingest_sss
 from app.services.ingest.takvim import ingest_all
 from app.services.ingest.yonerge import ingest_yonerge
+from app.services.retention_service import delete_expired_records
 
 logger = logging.getLogger("uvicorn.error")
 
 STEPS = [
+    ("saklama_suresi", delete_expired_records),
     ("yonerge", ingest_yonerge),
     ("takvim_ve_sablonlar", ingest_all),
     ("bolum_sss", ingest_sss),
@@ -61,8 +64,8 @@ def send_alert_email(report: dict) -> bool:
     try:
         send_email(to, "İME Asistanı: gece görevinde hata", body)
         return True
-    except Exception:
-        logger.exception("Uyarı e-postası gönderilemedi")
+    except Exception as exc:
+        logger.error("Uyarı e-postası gönderilemedi: %s", describe_error(exc))
         return False
 
 
@@ -98,7 +101,9 @@ def _run_steps(trigger: str) -> dict:
             report[name] = step()
         except Exception as exc:
             logger.exception("Gece görevi adımı başarısız: %s", name)
-            report[name] = f"hata: {exc.__class__.__name__}: {exc}"
+            # Groq kota hatası hesap kimliğini içerir; panelde ve e-postada görünmesin
+            detail = re.sub(r"\borg_\w+", "org_***", str(exc))
+            report[name] = f"hata: {exc.__class__.__name__}: {detail}"
         logger.info("Gece görevi | %s (%.1f sn): %s", name, time.monotonic() - started, report[name])
 
     has_error = report_has_error(report)

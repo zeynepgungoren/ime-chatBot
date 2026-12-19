@@ -10,10 +10,11 @@ from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, require_admin
+from app.api.deps import CurrentAdmin, DbSession, require_admin
 from app.api.schemas import FaqUpdate, ForwardAnswer
-from app.core.mailer import EmailNotConfigured
+from app.core.mailer import EmailNotConfigured, describe_error
 from app.models.document import AnswerFeedback, FaqItem, ForwardedQuestion, NightlyRun, QuestionLog
+from app.services import audit_service as audit
 from app.services import feedback_service, report_service
 from app.services.faq_service import (
     SOURCE_SEPARATOR,
@@ -69,6 +70,7 @@ def _faq_dict(f: FaqItem, stale: bool) -> dict:
         "sources": str(f.reference_article).split(SOURCE_SEPARATOR) if f.reference_article else [],
         "ask_count": f.ask_count,
         "is_approved": f.is_approved,
+        "awaiting_approval": bool(f.awaiting_approval),
         "is_manual": bool(f.is_manual),
         "is_stale": stale and not f.is_manual,  # gece görevi yenileyene kadar gizli
         "needs_review": stale and bool(f.is_manual),  # belge değişti, yönetici bakmalı
@@ -159,8 +161,9 @@ def feedback_read(feedback_id: int, db: DbSession, read: bool = True):
 
 
 @router.delete("/feedback/{feedback_id}")
-def feedback_delete(feedback_id: int, db: DbSession):
+def feedback_delete(feedback_id: int, user: CurrentAdmin, db: DbSession):
     db.delete(_get_feedback(db, feedback_id))
+    audit.record(db, user, "Geri bildirim sildi", f"geri bildirim #{feedback_id}")
     db.commit()
     return {"detail": "Geri bildirim silindi."}
 
@@ -173,7 +176,7 @@ def questions(
     db: DbSession,
     days: int = Query(30, ge=1, le=3650),
     status: str = Query("all", pattern="^(all|answered|unanswered)$"),
-    faq: str = Query("all", pattern="^(all|listed|hidden|none)$"),
+    faq: str = Query("all", pattern="^(all|listed|hidden|awaiting|none)$"),
     search: str = Query("", max_length=200),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -240,6 +243,18 @@ def _apply_faq_update(db: Session, item: FaqItem, payload: FaqUpdate, created: b
             item.is_approved = True  # Yöneticinin cevabı yazıldı: yayınlanabilir
     if payload.is_approved is not None:
         item.is_approved = payload.is_approved
+        item.awaiting_approval = False  # yönetici kararını verdi
+
+
+def _faq_action(payload: FaqUpdate) -> str:
+    done = []
+    if payload.question is not None:
+        done.append("sorusunu düzenledi")
+    if payload.answer is not None:
+        done.append("cevabını düzenledi")
+    if payload.is_approved is not None:
+        done.append("gösterdi" if payload.is_approved else "gizledi")
+    return "SSS başlığını " + " ve ".join(done) if done else "SSS başlığını açtı"
 
 
 def _get_log(db: Session, log_id: int) -> QuestionLog:
@@ -250,7 +265,7 @@ def _get_log(db: Session, log_id: int) -> QuestionLog:
 
 
 @router.post("/questions/{log_id}/faq")
-def update_question_faq(log_id: int, payload: FaqUpdate, db: DbSession):
+def update_question_faq(log_id: int, payload: FaqUpdate, user: CurrentAdmin, db: DbSession):
     """Sorunun SSS başlığını düzenler veya gizler/gösterir.
 
     Soru henüz bir başlığa bağlı değilse önce bu sorudan bir başlık açılır
@@ -263,17 +278,27 @@ def update_question_faq(log_id: int, payload: FaqUpdate, db: DbSession):
     created = log.faq_id is None
     item = faq_for_log(db, log)
     _apply_faq_update(db, item, payload, created)
+    audit.record(db, user, _faq_action(payload), f"SSS #{item.id}, soru #{log_id}")
     db.commit()
     return _faq_response(db, item)
 
 
 @router.delete("/questions/{log_id}")
-def delete_question(log_id: int, db: DbSession):
+def delete_question(log_id: int, user: CurrentAdmin, db: DbSession):
     """Soru kaydını kalıcı olarak siler (isim gibi kişisel veri içeren kayıtlar için).
+    Aynı metni taşıyan geri bildirimler ve kapanmış iletilen sorular da silinir.
     Kalan SSS başlığını döndürür (yoksa faq: null)."""
-    item = delete_question_log(db, _get_log(db, log_id))
+    log = _get_log(db, log_id)
+    question = str(log.question)
+    item = delete_question_log(db, log)
+    copies_deleted, pending_copies = report_service.delete_question_copies(db, question)
+    audit.record(db, user, "Soru kaydı sildi", f"soru #{log_id}")
     db.commit()
-    return {"faq": _faq_response(db, item) if item is not None else None}
+    return {
+        "faq": _faq_response(db, item) if item is not None else None,
+        "copies_deleted": copies_deleted,
+        "pending_copies": pending_copies,
+    }
 
 
 # ------------------------------------------------------------------- SSS
@@ -287,16 +312,17 @@ def _get_faq(db: Session, faq_id: int) -> FaqItem:
 
 
 @router.patch("/faq/{faq_id}")
-def update_faq(faq_id: int, payload: FaqUpdate, db: DbSession):
+def update_faq(faq_id: int, payload: FaqUpdate, user: CurrentAdmin, db: DbSession):
     """SSS başlığını gizler/gösterir; sorusunu veya cevabını (yönetici cevabı) değiştirir."""
     item = _get_faq(db, faq_id)
     _apply_faq_update(db, item, payload)
+    audit.record(db, user, _faq_action(payload), f"SSS #{faq_id}")
     db.commit()
     return _faq_response(db, item)
 
 
 @router.post("/faq/{faq_id}/restore-bot-answer")
-def restore_faq_bot_answer(faq_id: int, db: DbSession):
+def restore_faq_bot_answer(faq_id: int, user: CurrentAdmin, db: DbSession):
     """Yöneticinin cevabını kaldırır, cevabı güncel belgelerden yeniden üretir."""
     item = _get_faq(db, faq_id)
     if not item.is_manual:
@@ -306,6 +332,7 @@ def restore_faq_bot_answer(faq_id: int, db: DbSession):
             status_code=422,
             detail="Bot güncel belgelerle bu soruya cevap üretemedi; yönetici cevabı korundu.",
         )
+    audit.record(db, user, "SSS'de botun cevabına döndü", f"SSS #{faq_id}")
     db.commit()
     return _faq_response(db, item)
 
@@ -338,7 +365,7 @@ def forwarded_questions(
 
 
 @router.post("/forwarded/{forward_id}/answer")
-def answer_forwarded(forward_id: int, payload: ForwardAnswer, db: DbSession):
+def answer_forwarded(forward_id: int, payload: ForwardAnswer, user: CurrentAdmin, db: DbSession):
     """Soruyu cevaplar: SSS'de yayımlar veya yalnızca öğrenciye e-postayla gönderir."""
     item = _get_forward(db, forward_id)
     _require_pending(item)
@@ -367,39 +394,44 @@ def answer_forwarded(forward_id: int, payload: ForwardAnswer, db: DbSession):
         except Exception as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"E-posta gönderilemedi; cevap kaydedilmedi. ({exc.__class__.__name__}: {exc})"[:500],
+                detail=f"E-posta gönderilemedi; cevap kaydedilmedi. ({describe_error(exc)})",
             ) from exc
+    action = "Soruyu SSS'de cevapladı" if payload.channel == CHANNEL_FAQ else "Soruyu e-postayla cevapladı"
+    audit.record(db, user, action, f"iletilen soru #{forward_id}")
     db.commit()
     return _forward_dict(item)
 
 
 @router.delete("/forwarded/{forward_id}")
-def delete_forwarded(forward_id: int, db: DbSession):
+def delete_forwarded(forward_id: int, user: CurrentAdmin, db: DbSession):
     """İletilen soruyu siler. SSS'de yayımlanmış cevabı varsa o kalır (SSS'den
     kaldırmak için Soru-Cevap Kayıtları'nda gizlenir)."""
     delete_forward(db, _get_forward(db, forward_id))
+    audit.record(db, user, "İletilen soruyu sildi", f"iletilen soru #{forward_id}")
     db.commit()
     return {"deleted": forward_id}
 
 
 @router.post("/forwarded/{forward_id}/resend-email")
-def resend_forwarded_email(forward_id: int, db: DbSession):
+def resend_forwarded_email(forward_id: int, user: CurrentAdmin, db: DbSession):
     """Gönderilemeyen cevap e-postasını yeniden dener."""
     item = _get_forward(db, forward_id)
     answer = item.answer or (item.faq_item.answer if item.faq_item is not None else None)
     if item.status != STATUS_ANSWERED or not item.email or not answer:
         raise HTTPException(status_code=409, detail="Gönderilecek bekleyen bir e-posta yok.")
     notify_student(item, str(answer))
+    audit.record(db, user, "Cevap e-postasını yeniden gönderdi", f"iletilen soru #{forward_id}")
     db.commit()
     return _forward_dict(item)
 
 
 @router.post("/forwarded/{forward_id}/close")
-def close_forwarded(forward_id: int, db: DbSession):
+def close_forwarded(forward_id: int, user: CurrentAdmin, db: DbSession):
     """Soruyu cevaplamadan kapatır; öğrencinin e-posta adresi silinir."""
     item = _get_forward(db, forward_id)
     _require_pending(item)
     close_forward(item)
+    audit.record(db, user, "İletilen soruyu kapattı", f"iletilen soru #{forward_id}")
     db.commit()
     return _forward_dict(item)
 
@@ -413,9 +445,27 @@ def nightly_runs(db: DbSession, limit: int = Query(20, ge=1, le=100)):
 
 
 @router.post("/nightly/run", status_code=202)
-def trigger_nightly(background_tasks: BackgroundTasks):
+def trigger_nightly(background_tasks: BackgroundTasks, user: CurrentAdmin, db: DbSession):
     """Gece görevini hemen (arka planda) başlatır."""
     if is_nightly_running():
         raise HTTPException(status_code=409, detail="Gece görevi zaten çalışıyor.")
+    audit.record(db, user, "Gece görevini başlattı")
+    db.commit()
     background_tasks.add_task(run_in_background)
     return {"status": "başlatıldı"}
+
+
+# ---------------------------------------------------------- işlem geçmişi
+
+
+@router.get("/audit")
+def audit_log(db: DbSession, limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
+    """Yöneticilerin yaptığı işlemler, en yeniden eskiye."""
+    total, rows = audit.list_entries(db, limit, offset)
+    return {
+        "total": total,
+        "items": [
+            {"id": r.id, "created_at": r.created_at, "user": r.user_name, "action": r.action, "target": r.target}
+            for r in rows
+        ],
+    }

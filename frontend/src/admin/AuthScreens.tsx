@@ -6,7 +6,7 @@ import { Button, ErrorNote, Field, TextInput } from './ui'
 
 export type AuthView = { kind: 'login'; info?: string } | { kind: 'totp'; challenge: string } | { kind: 'forgot' } | { kind: 'set-password'; token: string }
 
-function AuthCard({ icon, title, intro, children }: { icon: ReactNode; title: string; intro?: ReactNode; children: ReactNode }) {
+export function AuthCard({ icon, title, intro, children }: { icon: ReactNode; title: string; intro?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-h-full items-center justify-center bg-bg bg-[radial-gradient(1200px_500px_at_85%_-10%,var(--brand-soft),transparent_60%)] px-4 py-10">
       <div className="w-full max-w-[440px]">
@@ -33,7 +33,7 @@ function AuthCard({ icon, title, intro, children }: { icon: ReactNode; title: st
 }
 
 const errorText = (e: unknown) => (e instanceof AdminApiError ? e.message : 'Bir hata oluştu.')
-const linkBtn = 'text-sm font-medium text-brand underline underline-offset-2 hover:no-underline'
+export const linkBtn = 'text-sm font-medium text-brand underline underline-offset-2 hover:no-underline'
 
 export function LoginScreen({ info, onDone, onTotp, onForgot }: {
   info?: string

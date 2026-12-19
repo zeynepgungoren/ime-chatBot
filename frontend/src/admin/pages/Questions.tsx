@@ -1,5 +1,6 @@
-import { Eye, EyeOff, MessagesSquare, Pencil, RotateCcw, Search, Trash2 } from 'lucide-react'
+import { Check, Eye, EyeOff, MessagesSquare, Pencil, RotateCcw, Search, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useAdmin } from '../AdminApp'
 import { adminApi, AdminApiError, fmtDate, type Faq, type QuestionLog } from '../api'
 import { Button, Card, EmptyState, ErrorNote, Loading, PageHeader, Select, Tag, TextArea, TextInput, useConfirm, useToast } from '../ui'
 
@@ -12,8 +13,10 @@ const INITIAL: Filters = { search: '', status: 'all', faq: 'all', days: '30' }
 const errText = (e: unknown) => (e instanceof AdminApiError ? e.message : 'Bir hata oluştu.')
 
 export function QuestionsPage() {
-  const [draft, setDraft] = useState<Filters>(INITIAL)
-  const [filters, setFilters] = useState<Filters>(INITIAL)
+  const { faqFilter } = useAdmin()
+  const initial: Filters = faqFilter ? { ...INITIAL, faq: faqFilter, days: '3650' } : INITIAL
+  const [draft, setDraft] = useState<Filters>(initial)
+  const [filters, setFilters] = useState<Filters>(initial)
   const [items, setItems] = useState<QuestionLog[] | null>(null)
   const [total, setTotal] = useState(0)
   const [error, setError] = useState('')
@@ -92,6 +95,7 @@ export function QuestionsPage() {
           <FilterSelect id="q-faq" label="SSS" value={draft.faq} onChange={(v) => setDraft({ ...draft, faq: v })}>
             <option value="all">Hepsi</option>
             <option value="listed">SSS'de görünen</option>
+            <option value="awaiting">Onay bekleyen</option>
             <option value="hidden">SSS'de gizli</option>
             <option value="none">SSS'de olmayan</option>
           </FilterSelect>
@@ -178,12 +182,14 @@ function Sources({ sources }: { sources: string[] }) {
 function LogCard({ log, onFaq, onDeleted }: { log: QuestionLog; onFaq: (f: Faq) => void; onDeleted: (f: Faq | null) => void }) {
   const confirm = useConfirm()
   const { notify } = useToast()
+  const { refreshCounts } = useAdmin()
   const [mode, setMode] = useState<'answer' | 'question' | null>(null)
   const [value, setValue] = useState('')
   const [formError, setFormError] = useState('')
   const [busy, setBusy] = useState(false)
   const f = log.faq
-  const hidden = !!f && !f.is_approved
+  const awaiting = !!f?.awaiting_approval
+  const hidden = !!f && !f.is_approved && !awaiting
   const canToggle = !!f || log.is_answered // cevaplanamayan ve başlığı olmayan soru zaten SSS'de yok
   const editLabel = f?.needs_review ? 'Gözden geçir' : !f && !log.is_answered ? 'Cevap yaz' : 'Cevabı düzenle'
 
@@ -213,7 +219,7 @@ function LogCard({ log, onFaq, onDeleted }: { log: QuestionLog; onFaq: (f: Faq) 
     }
   }
 
-  async function run(action: 'toggle' | 'restore' | 'delete') {
+  async function run(action: 'toggle' | 'reject' | 'restore' | 'delete') {
     if (action === 'restore') {
       const ok = await confirm({
         title: 'Botun cevabına dönülsün mü?',
@@ -227,7 +233,7 @@ function LogCard({ log, onFaq, onDeleted }: { log: QuestionLog; onFaq: (f: Faq) 
         title: 'Soru kaydı silinsin mi?',
         body: (
           <>
-            Bu kayıt kalıcı olarak silinir, geri alınamaz. İsim gibi kişisel veri içeren kayıtlar için kullanın; yalnızca SSS'de görünmesini
+            Bu kayıt ve aynı metni taşıyan geri bildirimler ile kapanmış iletilen sorular kalıcı olarak silinir, geri alınamaz. İsim gibi kişisel veri içeren kayıtlar için kullanın; yalnızca SSS'de görünmesini
             istemiyorsanız <strong>SSS'de gizle</strong> yeterlidir.
           </>
         ),
@@ -239,12 +245,15 @@ function LogCard({ log, onFaq, onDeleted }: { log: QuestionLog; onFaq: (f: Faq) 
     setBusy(true)
     try {
       if (action === 'delete') {
-        const { faq } = await adminApi.deleteQuestion(log.id)
+        const { faq, copies_deleted, pending_copies } = await adminApi.deleteQuestion(log.id)
         onDeleted(faq)
-        notify('Soru kaydı silindi.')
+        refreshCounts()
+        const copies = copies_deleted ? ` Aynı metni taşıyan ${copies_deleted} kayıt daha silindi.` : ''
+        if (pending_copies) notify(`Soru kaydı silindi.${copies} Aynı soru "Cevap bekleyenler"de duruyor; gerekiyorsa oradan da silin.`, 'error')
+        else notify(`Soru kaydı silindi.${copies}`)
         return
       }
-      const faq = action === 'restore' ? await adminApi.restoreBotAnswer(f!.id) : await save({ is_approved: f ? !f.is_approved : false })
+      const faq = action === 'restore' ? await adminApi.restoreBotAnswer(f!.id) : await save({ is_approved: action === 'reject' || !f ? false : !f.is_approved })
       onFaq(faq)
       notify(action === 'restore' ? 'Botun cevabına dönüldü.' : faq.is_approved ? "Soru SSS'de gösteriliyor." : "Soru SSS'de gizlendi.")
     } catch (err) {
@@ -269,11 +278,11 @@ function LogCard({ log, onFaq, onDeleted }: { log: QuestionLog; onFaq: (f: Faq) 
           {!f ? (
             <>
               <Tag>SSS'de değil</Tag>
-              <span>{log.is_answered ? 'Gece görevi bu soruyu bir başlığa ekler.' : 'Cevaplanamadığı için SSS\'de gösterilmez; cevap yazarsanız eklenir.'}</span>
+              <span>{log.is_answered ? 'Gece görevi bu soruyu bir başlığa ekler; yeni başlıklar onayınıza sunulur.' : 'Cevaplanamadığı için SSS\'de gösterilmez; cevap yazarsanız eklenir.'}</span>
             </>
           ) : (
             <>
-              {f.is_approved ? <Tag tone="ok">SSS'de görünüyor</Tag> : <Tag tone="danger">SSS'de gizli</Tag>}
+              {f.is_approved ? <Tag tone="ok">SSS'de görünüyor</Tag> : awaiting ? <Tag tone="warn">Onayınızı bekliyor</Tag> : <Tag tone="danger">SSS'de gizli</Tag>}
               {f.is_manual && <Tag tone="brand">Yönetici cevabı</Tag>}
               {f.needs_review && <Tag tone="warn">Gözden geçirin: belge değişti</Tag>}
               {f.is_stale && <Tag tone="warn">Bayat: gece görevi yenileyecek</Tag>}
@@ -282,7 +291,10 @@ function LogCard({ log, onFaq, onDeleted }: { log: QuestionLog; onFaq: (f: Faq) 
             </>
           )}
         </div>
-        {f && f.question !== log.question && (
+        {awaiting && (
+          <p className="m-0 mt-2 text-body">Bu başlık siz onaylayana kadar yayımlanmaz. Soruda isim gibi kişisel bilgi kalmadığına ve cevabın doğru olduğuna bakın.</p>
+        )}
+        {f && (awaiting || f.question !== log.question) && (
           <p className="m-0 mt-2 text-body">
             <span className="text-muted">SSS başlığı:</span> {f.question}
           </p>
@@ -332,7 +344,17 @@ function LogCard({ log, onFaq, onDeleted }: { log: QuestionLog; onFaq: (f: Faq) 
               Botun cevabına dön
             </Button>
           )}
-          {canToggle && (
+          {awaiting && (
+            <>
+              <Button size="sm" variant="primary" icon={<Check size={15} aria-hidden="true" />} onClick={() => run('toggle')} disabled={busy}>
+                Onayla ve yayımla
+              </Button>
+              <Button size="sm" icon={<EyeOff size={15} aria-hidden="true" />} onClick={() => run('reject')} disabled={busy}>
+                Yayımlama
+              </Button>
+            </>
+          )}
+          {canToggle && !awaiting && (
             <Button
               size="sm"
               icon={hidden ? <Eye size={15} aria-hidden="true" /> : <EyeOff size={15} aria-hidden="true" />}

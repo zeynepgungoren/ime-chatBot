@@ -6,10 +6,12 @@ arka plan görevleri (danışman bildirimi, gece görevi). Uçların kendisi app
 
 import asyncio
 import logging
+import re
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError
@@ -22,8 +24,22 @@ from app.services.nightly_service import nightly_loop
 logger = logging.getLogger("uvicorn.error")
 
 
+def strip_query_from_access_log(record: logging.LogRecord) -> bool:
+    """Erişim günlüğüne adresin ? sonrası yazılmaz: yönetici panelindeki arama kutusuna
+    yazılanlar (ör. bir öğrencinin adı) orada görünürdü."""
+    if isinstance(record.args, tuple) and len(record.args) == 5:
+        client, method, path, version, status = record.args
+        record.args = (client, method, re.sub(r"\?.*", "", str(path)), version, status)
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(strip_query_from_access_log)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    for problem in config.production_warnings():
+        logger.warning("Güvenlik ayarı: %s", problem)
     # Arka plan görevleri: danışmana bekleyen soru bildirimi (mesai saatlerinde)
     # ve gece bakım görevi
     tasks = [asyncio.create_task(advisor_notify_loop())]
@@ -55,6 +71,8 @@ if config.ALLOWED_ORIGINS:
         allow_headers=["Content-Type", "X-Client-Id"],
     )
 
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=config.ALLOWED_HOSTS, www_redirect=False)
+
 # Arayüz yalnızca kendi dosyalarını ve kendi API'sini kullanır. Tek istisna şablon
 # önizlemesi: Word/PowerPoint dosyaları Microsoft'un, Google Drive/Dokümanlar
 # bağlantıları Google'ın görüntüleyicisinde sayfa içinde gösterilir.
@@ -74,6 +92,8 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("X-Frame-Options", "DENY")
+    if config.IS_PRODUCTION:  # tarayıcı siteyi bundan sonra yalnızca HTTPS ile açar
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     # Swagger (/docs) dış CDN'den yüklendiği için CSP yalnızca bizim sayfalara
     if not request.url.path.startswith(("/docs", "/openapi.json")):
         response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
@@ -81,6 +101,9 @@ async def security_headers(request: Request, call_next):
     # Aksi hâlde tarayıcı güncellemeden sonra eski JS'yi yeni HTML ile kullanabiliyor.
     if request.url.path in ("/", "/admin") or request.url.path.startswith("/static/"):
         response.headers.setdefault("Cache-Control", "no-cache")
+    # Öğrenci ve yönetici verisi tarayıcıda/vekilde saklanmasın (ortak bilgisayarlar)
+    elif request.url.path.startswith(("/admin/api", "/chat")):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 

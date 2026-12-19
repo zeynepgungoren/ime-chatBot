@@ -17,6 +17,8 @@ DB_CONNECT_TIMEOUT_SECONDS = 5
 engine = create_engine(
     DATABASE_URL,
     echo=False,
+    # Hata metnine sorgudaki değerler (e-posta, soru metni) yazılmasın: loglara düşer
+    hide_parameters=True,
     pool_pre_ping=True,
     pool_timeout=DB_CONNECT_TIMEOUT_SECONDS,
     connect_args={"connect_timeout": DB_CONNECT_TIMEOUT_SECONDS},

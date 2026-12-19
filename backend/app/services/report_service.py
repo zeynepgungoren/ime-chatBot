@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
-from app.models.document import FaqItem, ForwardedQuestion, NightlyRun, QuestionLog
+from app.models.document import AnswerFeedback, FaqItem, ForwardedQuestion, NightlyRun, QuestionLog
 from app.services.forward_service import STATUS_ANSWERED, STATUS_PENDING
 
 
@@ -37,7 +37,14 @@ def summary(db: Session, days: int) -> dict:
         "daily": daily,
         "faq": {
             "total": db.query(func.count(FaqItem.id)).scalar(),
-            "hidden": db.query(func.count(FaqItem.id)).filter(FaqItem.is_approved.is_(False)).scalar(),
+            "hidden": (
+                db.query(func.count(FaqItem.id))
+                .filter(FaqItem.is_approved.is_(False), FaqItem.awaiting_approval.is_(False))
+                .scalar()
+            ),
+            "awaiting": (
+                db.query(func.count(FaqItem.id)).filter(FaqItem.awaiting_approval.is_(True)).scalar()
+            ),
         },
         "forwarded_pending": (
             db.query(func.count(ForwardedQuestion.id))
@@ -65,7 +72,8 @@ def find_question_logs(
     """Soru kayıtları (en yeni üstte) ve filtreye uyan toplam sayı.
 
     status: all | answered | unanswered
-    faq: all | listed (SSS'de görünen) | hidden (SSS'de gizli) | none (başlığa bağlı değil)
+    faq: all | listed (SSS'de görünen) | hidden (SSS'de gizli) |
+    awaiting (yönetici onayı bekliyor) | none (başlığa bağlı değil)
     """
     since = datetime.utcnow() - timedelta(days=days)
     query = db.query(QuestionLog).filter(QuestionLog.created_at >= since)
@@ -75,9 +83,9 @@ def find_question_logs(
         query = query.filter(QuestionLog.is_answered.is_(False))
     if faq == "none":
         query = query.filter(QuestionLog.faq_id.is_(None))
-    elif faq in ("listed", "hidden"):
+    elif faq in ("listed", "hidden", "awaiting"):
         query = query.join(FaqItem, QuestionLog.faq_id == FaqItem.id).filter(
-            FaqItem.is_approved.is_(faq == "listed")
+            FaqItem.is_approved.is_(faq == "listed"), FaqItem.awaiting_approval.is_(faq == "awaiting")
         )
     if search.strip():
         pattern = f"%{_escape_like(search.strip())}%"
@@ -90,6 +98,20 @@ def find_question_logs(
     total = query.count()
     logs = query.order_by(QuestionLog.created_at.desc()).offset(offset).limit(limit).all()
     return total, logs
+
+
+def delete_question_copies(db: Session, question: str) -> tuple[int, int]:
+    """Silinen soru kaydının başka tablolardaki kopyalarını da siler: aynı metni taşıyan
+    geri bildirimler ve cevap beklemeyen iletilen sorular. (silinen, cevap bekleyen)
+    sayılarını döndürür; bekleyen soruya dokunulmaz, öğrenci cevap bekliyor."""
+    same = db.query(ForwardedQuestion).filter(ForwardedQuestion.question == question)
+    deleted = (
+        db.query(AnswerFeedback)
+        .filter(AnswerFeedback.question == question)
+        .delete(synchronize_session=False)
+    )
+    deleted += same.filter(ForwardedQuestion.status != STATUS_PENDING).delete(synchronize_session=False)
+    return deleted, same.filter(ForwardedQuestion.status == STATUS_PENDING).count()
 
 
 def faqs_by_id(db: Session, ids: set[int]) -> dict[int, FaqItem]:

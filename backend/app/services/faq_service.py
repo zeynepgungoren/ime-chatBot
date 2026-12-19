@@ -49,8 +49,26 @@ MAX_DUPLICATE_CANDIDATES = 5
 SOURCE_SEPARATOR = "; "
 
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
-_PHONE_RE = re.compile(r"(?:\+?90[\s-]?)?\(?0?5\d{2}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}")
-_LONG_NUMBER_RE = re.compile(r"\b\d{7,}\b")  # öğrenci no, TC kimlik no vb.
+# Gizlenmek için bozulmuş adresler: "ali [at] x.com", "ali(at)x(nokta)com", "ali at x.com"
+_OBFUSCATED_EMAIL_RE = re.compile(
+    r"[\w.+-]+(?:\s*[\[({]\s*(?:at|et|@)\s*[\])}]\s*|\s+@\s*|@\s+|\s+at\s+)"
+    r"[\w-]+(?:(?:\.|\s*[\[({]\s*(?:dot|nokta|\.)\s*[\])}]\s*|\s+(?:dot|nokta)\s+)[\w-]+)+",
+    re.IGNORECASE,
+)
+_PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+?90[\s.-]?)?\(?0?5\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)"
+)
+_IBAN_RE = re.compile(r"(?<!\w)TR\d{2}(?:\s?\d{4}){5}\s?\d{2}(?!\d)", re.IGNORECASE)
+_LONG_NUMBER_RE = re.compile(r"(?<!\d)\d{7,}(?!\d)")  # öğrenci no, TC kimlik no vb.
+# Boşluk/tire ile ayrılmış numara: "2018 1370 9012", "123 456 789 01"
+_GROUPED_NUMBER_RE = re.compile(r"(?<!\d)(?<!\d[.,/])\d{2,4}(?:[ -]\d{2,4}){2,}(?!\d)(?![.,/]\d)")
+MIN_GROUPED_DIGITS = 9
+# Numara sanılmaması gerekenler: yıllar ve tarihler ("2026-2027", "2027-01-15 2027-01-22",
+# "15 01 2027") ile kurumların sabit telefonları ("0266 612 11 94")
+_YEARS_OR_DATES_RE = re.compile(
+    r"(?:(?:(?:19|20)\d{2}(?:[ -]\d{2}[ -]\d{2})?|\d{2}[ -]\d{2}[ -](?:19|20)\d{2})(?:[ -]|$))+"
+)
+_LANDLINE_RE = re.compile(r"0[234]\d{2}[ -]\d{3}[ -]\d{2}[ -]\d{2}")
 _URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
 
 CANONICAL_QUESTION_PROMPT = """Bir öğrencinin İME (İşletmede Mesleki Eğitim) hakkındaki sorusunu,
@@ -72,14 +90,30 @@ Yalnızca soruyu yaz, başka hiçbir şey yazma."""
 # ----------------------------------------------------------------- yardımcılar
 
 
+def _mask_grouped_number(match: re.Match) -> str:
+    text = match.group()
+    if (
+        sum(c.isdigit() for c in text) < MIN_GROUPED_DIGITS
+        or _YEARS_OR_DATES_RE.fullmatch(text)
+        or _LANDLINE_RE.fullmatch(text)
+    ):
+        return text
+    return "[gizlendi]"
+
+
 def _mask_plain(text: str) -> str:
     text = _EMAIL_RE.sub("[gizlendi]", text)
+    text = _OBFUSCATED_EMAIL_RE.sub("[gizlendi]", text)
+    text = _IBAN_RE.sub("[gizlendi]", text)
     text = _PHONE_RE.sub("[gizlendi]", text)
+    text = _GROUPED_NUMBER_RE.sub(_mask_grouped_number, text)
     return _LONG_NUMBER_RE.sub("[gizlendi]", text)
 
 
 def mask_personal_data(text: str) -> str:
-    """E-posta, telefon ve uzun numaraları (öğrenci/TC no) gizler.
+    """E-posta, cep telefonu, IBAN ve uzun numaraları (öğrenci/TC no) gizler. Soru
+    dil modeline (Groq) gönderilmeden ve veritabanına yazılmadan önce uygulanır.
+    İsimleri tanımaz.
 
     Bağlantılara dokunulmaz: belge adreslerindeki uzun sayılar
     (".../uploads/1765445344295.pdf") kişisel veri değildir; gizlenirse bağlantı bozulur.
@@ -315,7 +349,8 @@ def _create_faq_item(db: Session, log: QuestionLog, stats: dict) -> FaqItem | No
     item = FaqItem(
         question=canonical,
         question_embedding=canonical_vec,
-        is_approved=True,  # Yönetici onayı şimdilik yok; false yapılarak gizlenebilir
+        is_approved=False,  # Yönetici panelde onaylayınca yayımlanır
+        awaiting_approval=True,
         created_at=datetime.utcnow(),
     )
     _apply_answer(item, result, current_state(db)[2])

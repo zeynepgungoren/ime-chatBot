@@ -122,6 +122,9 @@ def admin_client(monkeypatch):
         def delete(self, obj):
             self.deleted.append(obj)
 
+        def add(self, _obj):  # işlem kaydı
+            pass
+
         def commit(self):
             Db.commits += 1
 

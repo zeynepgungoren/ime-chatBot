@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, client_ip
-from app.api.schemas import ChatRequest
+from app.api.schemas import MAX_QUESTION_CHARS, ChatRequest
 from app.core import config
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.services.faq_service import (
@@ -18,6 +18,7 @@ from app.services.faq_service import (
     find_faq_answer,
     list_faq,
     log_question,
+    mask_personal_data,
     suggest_faq,
 )
 from app.services.forward_service import forward_token
@@ -103,10 +104,16 @@ def _answer_chat(
     question: str, payload: ChatRequest, db: Session, background_tasks: BackgroundTasks
 ):
     query_vec: list[float] | None = None
+    # Kişisel veriler (e-posta, telefon, öğrenci/TC no) sunucudan çıkmasın: bundan sonra
+    # dil modeline giden ve kaydedilen her şey gizlenmiş metinden üretilir
+    question = mask_personal_data(question)
     try:
         # Soru aramadan önce düzeltilir: yazım hataları, "Peki Makine'de?" gibi takip
         # soruları ve tek kelimelik sorular; arama, cevap ve kayıt bu hâliyle yapılır
-        history = [t.model_dump() for t in payload.history]
+        history = [
+            {"question": mask_personal_data(t.question), "answer": mask_personal_data(t.answer)}
+            for t in payload.history
+        ]
         result = _answer_from_faq_or_documents(db, question, history)
         question, query_vec = result.pop("_question"), result.pop("_query_vec")
     except groq.APIError as exc:
@@ -125,6 +132,9 @@ def _answer_chat(
     # Anahtar sorunun (bağımsız hâline) bağlıdır; /chat/forward yalnızca bunu kabul eder.
     token = forward_token(question) if is_no_answer(result["answer"], result["sources"]) else None
     response = present_answer(result)
+    # Sorunun kaydedilen hâli; geri bildirim de bununla gönderilir. Böylece yönetici bir
+    # soruyu silince (kişisel veri) geri bildirimdeki kopyası da bulunup silinebilir.
+    response["logged_question"] = mask_personal_data(question)[:MAX_QUESTION_CHARS]
     if token:
         response["forward"] = {"question": question, "token": token}
     return response

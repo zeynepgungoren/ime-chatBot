@@ -24,7 +24,7 @@ from urllib.parse import quote
 from sqlalchemy.orm import Session
 
 from app.core import config
-from app.core.mailer import EmailNotConfigured, send_email
+from app.core.mailer import EmailNotConfigured, describe_error, send_email
 from app.models.document import AdminSession, AdminToken, AdminUser
 
 logger = logging.getLogger(__name__)
@@ -253,8 +253,8 @@ def send_link_email(user: AdminUser, url: str, purpose: str, inviter: str | None
         return True
     except EmailNotConfigured:
         return False
-    except Exception:
-        logger.exception("Yönetici bağlantı e-postası gönderilemedi")
+    except Exception as exc:
+        logger.error("Yönetici bağlantı e-postası gönderilemedi: %s", describe_error(exc))
         return False
 
 

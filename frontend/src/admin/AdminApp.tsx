@@ -1,15 +1,15 @@
-import { Inbox, LayoutDashboard, LogOut, MessageSquareText, MessagesSquare, Moon, MoonStar, Sun, Users } from 'lucide-react'
+import { Inbox, LayoutDashboard, LogOut, MessageSquareText, MessagesSquare, Moon, MoonStar, ShieldCheck, Sun, Users } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { LogoMark } from '../components/Art'
 import { useSettings } from '../utils/settings'
 import { adminApi, setUnauthorizedHandler, type AdminUser } from './api'
-import { ForgotScreen, LoginScreen, SetPasswordScreen, TotpScreen, type AuthView } from './AuthScreens'
+import { AuthCard, ForgotScreen, linkBtn, LoginScreen, SetPasswordScreen, TotpScreen, type AuthView } from './AuthScreens'
 import { FeedbackPage } from './pages/Feedback'
 import { ForwardedPage } from './pages/Forwarded'
 import { NightlyPage } from './pages/Nightly'
 import { OverviewPage } from './pages/Overview'
 import { QuestionsPage } from './pages/Questions'
-import { UsersPage } from './pages/Users'
+import { TotpSettings, UsersPage } from './pages/Users'
 import { ConfirmProvider, CountBadge, Loading, ToastProvider } from './ui'
 
 export type PageKey = 'summary' | 'questions' | 'forwarded' | 'feedback' | 'nightly' | 'users'
@@ -31,7 +31,9 @@ type AdminCtx = {
   setUser: (u: AdminUser) => void
   counts: Counts
   refreshCounts: () => void
-  go: (page: PageKey) => void
+  /** faqFilter: Soru-cevap kayıtları bu SSS filtresiyle açılır (ör. 'awaiting') */
+  go: (page: PageKey, faqFilter?: string) => void
+  faqFilter?: string
 }
 const AdminContext = createContext<AdminCtx | null>(null)
 export function useAdmin(): AdminCtx {
@@ -78,7 +80,11 @@ export default function AdminApp() {
     return (
       <ToastProvider>
         <ConfirmProvider>
-          <Shell user={user} setUser={setUser} onLogout={() => toLogin()} />
+          {user.must_set_up_2fa ? (
+            <TotpSetupScreen initialUser={user} onDone={setUser} onLogout={() => toLogin()} />
+          ) : (
+            <Shell user={user} setUser={setUser} onLogout={() => toLogin()} />
+          )}
         </ConfirmProvider>
       </ToastProvider>
     )
@@ -110,10 +116,37 @@ export default function AdminApp() {
   }
 }
 
+async function endSession() {
+  try {
+    await adminApi.logout()
+  } catch {
+    /* oturum zaten bitmiş olabilir */
+  }
+}
+
+/** İki adımlı giriş zorunlu: kurulmadan panel açılmaz. Yeni kullanıcı bilgisi, yedek
+ *  kodlar kaydedilene kadar burada bekletilir; yoksa panel açılır ve kodlar kaybolurdu. */
+function TotpSetupScreen({ initialUser, onDone, onLogout }: { initialUser: AdminUser; onDone: (u: AdminUser) => void; onLogout: () => void }) {
+  const [user, setUser] = useState(initialUser)
+  return (
+    <AuthCard
+      icon={<ShieldCheck size={22} />}
+      title="İki adımlı girişi kurun"
+      intro="Paneli kullanmak için telefonunuza bir doğrulama uygulaması bağlamanız gerekiyor. Sonraki girişlerinizde şifreden sonra uygulamadaki 6 haneli kod istenir."
+    >
+      <TotpSettings user={user} setUser={setUser} required onCodesSaved={() => onDone(user)} />
+      <button type="button" className={`${linkBtn} mt-5 block`} onClick={() => endSession().then(onLogout)}>
+        Çıkış yap
+      </button>
+    </AuthCard>
+  )
+}
+
 // ---------------------------------------------------------- yerleşim
 
 function Shell({ user, setUser, onLogout }: { user: AdminUser; setUser: (u: AdminUser) => void; onLogout: () => void }) {
   const [page, setPage] = useState<PageKey>(pageFromHash)
+  const [faqFilter, setFaqFilter] = useState<string>()
   const [counts, setCounts] = useState<Counts>({ forwarded: 0, feedback: 0 })
 
   const refreshCounts = useCallback(() => {
@@ -145,25 +178,22 @@ function Shell({ user, setUser, onLogout }: { user: AdminUser; setUser: (u: Admi
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  const go = useCallback((p: PageKey) => {
+  const go = useCallback((p: PageKey, filter?: string) => {
+    setFaqFilter(filter)
     history.replaceState(null, '', `#${p}`)
     setPage(p)
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
   }, [])
 
   async function logout() {
-    try {
-      await adminApi.logout()
-    } catch {
-      /* oturum zaten bitmiş olabilir */
-    }
+    await endSession()
     onLogout()
   }
 
   const badge = (k: PageKey) => (k === 'forwarded' ? counts.forwarded : k === 'feedback' ? counts.feedback : 0)
 
   return (
-    <AdminContext.Provider value={{ user, setUser, counts, refreshCounts, go }}>
+    <AdminContext.Provider value={{ user, setUser, counts, refreshCounts, go, faqFilter }}>
       <div className="flex h-dvh flex-col overflow-hidden bg-bg bg-[radial-gradient(1200px_500px_at_85%_-10%,var(--brand-soft),transparent_60%)] font-sans text-ink">
         <a href="#admin-main" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-xl focus:bg-brand focus:px-4 focus:py-3 focus:text-brand-ink">
           İçeriğe geç

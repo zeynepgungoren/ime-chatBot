@@ -10,7 +10,10 @@ export type AdminUser = {
   created_at: string
   last_login_at: string | null
   recovery_codes_left?: number
+  must_set_up_2fa?: boolean
 }
+
+export type AuditEntry = { id: number; created_at: string; user: string; action: string; target: string | null }
 
 export type NightlyRun = {
   id: number
@@ -24,7 +27,7 @@ export type NightlyRun = {
 export type Summary = {
   questions: { total: number; answered: number; unanswered: number }
   daily: { date: string; total: number; answered: number; unanswered: number }[]
-  faq: { total: number; hidden: number }
+  faq: { total: number; hidden: number; awaiting: number }
   forwarded_pending: number
   feedback_unread: number
   last_nightly_run: NightlyRun | null
@@ -39,6 +42,7 @@ export type Faq = {
   sources: string[]
   ask_count: number
   is_approved: boolean
+  awaiting_approval: boolean
   is_manual: boolean
   is_stale: boolean
   needs_review: boolean
@@ -157,6 +161,7 @@ export const adminApi = {
   sendLink: (id: number) => post<LinkResult>(`/users/${id}/link`),
   setUserActive: (id: number, is_active: boolean) => call<AdminUser>(`/users/${id}`, { method: 'PATCH', body: { is_active } }),
   resetUser2fa: (id: number) => post<AdminUser>(`/users/${id}/reset-2fa`),
+  audit: (limit: number, offset: number) => call<{ total: number; items: AuditEntry[] }>(`/audit?limit=${limit}&offset=${offset}`),
   deleteUser: (id: number) => call<{ detail: string }>(`/users/${id}`, { method: 'DELETE' }),
 
   // özet
@@ -170,7 +175,7 @@ export const adminApi = {
   openFaqFromLog: (logId: number, body: Partial<{ is_approved: boolean; answer: string; question: string }>) =>
     post<Faq>(`/questions/${logId}/faq`, body),
   restoreBotAnswer: (faqId: number) => post<Faq>(`/faq/${faqId}/restore-bot-answer`),
-  deleteQuestion: (logId: number) => call<{ faq: Faq | null }>(`/questions/${logId}`, { method: 'DELETE' }),
+  deleteQuestion: (logId: number) => call<{ faq: Faq | null; copies_deleted: number; pending_copies: number }>(`/questions/${logId}`, { method: 'DELETE' }),
 
   // danışmana iletilen sorular
   forwarded: (status: string) => call<Forward[]>(`/forwarded?status=${encodeURIComponent(status)}`),

@@ -138,9 +138,13 @@ class _FakeSession:
     def __init__(self, logs):
         self.logs = logs
         self.commits = 0
+        self.added = []
 
     def get(self, _model, key):
         return self.logs.get(key)
+
+    def add(self, obj):
+        self.added.append(obj)
 
     def commit(self):
         self.commits += 1
@@ -155,8 +159,8 @@ def question_faq(client, monkeypatch):
 
     item = SimpleNamespace(id=7, answer="Bot cevabı", is_approved=False, is_manual=False)
     logs = {
-        1: SimpleNamespace(id=1, faq_id=None),  # cevaplanamamış, başlığı yok
-        2: SimpleNamespace(id=2, faq_id=7),  # zaten başlığa bağlı
+        1: SimpleNamespace(id=1, faq_id=None, question="s1"),  # cevaplanamamış, başlığı yok
+        2: SimpleNamespace(id=2, faq_id=7, question="s2"),  # zaten başlığa bağlı
     }
     db = _FakeSession(logs)
     created = []
@@ -196,6 +200,7 @@ def test_question_hide_keeps_existing_faq(client, question_faq):
     r = client.post("/admin/api/questions/2/faq", json={"is_approved": False},
                     headers=question_faq.headers)
     assert r.status_code == 200 and r.json()["is_approved"] is False
+    assert question_faq.item.awaiting_approval is False  # yönetici kararını verdi
     assert question_faq.created == []  # var olan başlık kullanıldı
 
 
@@ -227,10 +232,11 @@ def test_delete_question_endpoint(client, question_faq, monkeypatch):
         return question_faq.item if log.id == 2 else None
 
     monkeypatch.setattr(admin, "delete_question_log", fake_delete)
+    monkeypatch.setattr(admin.report_service, "delete_question_copies", lambda _db, q: (2, 1))
     h = question_faq.headers
     assert client.delete("/admin/api/questions/99", headers=h).status_code == 404
     r = client.delete("/admin/api/questions/1", headers=h)
-    assert r.status_code == 200 and r.json() == {"faq": None}
+    assert r.status_code == 200 and r.json() == {"faq": None, "copies_deleted": 2, "pending_copies": 1}
     r = client.delete("/admin/api/questions/2", headers=h)
     assert r.json()["faq"]["id"] == 7  # başlık kaldı (başka sorular bağlı)
     assert deleted == [1, 2] and question_faq.db.commits == 2

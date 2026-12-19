@@ -1,7 +1,7 @@
-import { Copy, KeyRound, Link2, ShieldCheck, ShieldOff, Smartphone, Trash2, UserPlus } from 'lucide-react'
+import { Copy, History, KeyRound, Link2, ShieldCheck, ShieldOff, Smartphone, Trash2, UserPlus } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useAdmin } from '../AdminApp'
-import { adminApi, AdminApiError, fmtDate, type AdminUser, type LinkResult } from '../api'
+import { adminApi, AdminApiError, fmtDate, type AdminUser, type AuditEntry, type LinkResult } from '../api'
 import { Button, Card, ErrorNote, Field, Loading, PageHeader, Tag, TextInput, useConfirm, useToast } from '../ui'
 
 const errText = (e: unknown) => (e instanceof AdminApiError ? e.message : 'Bir hata oluştu.')
@@ -11,7 +11,10 @@ export function UsersPage() {
     <>
       <PageHeader title="Yöneticiler ve hesabım" description="Panele girebilecek kişileri yönetin; kendi şifrenizi ve iki adımlı girişinizi ayarlayın." />
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] xl:items-start">
-        <UsersCard />
+        <div className="flex flex-col gap-5">
+          <UsersCard />
+          <AuditCard />
+        </div>
         <div className="flex flex-col gap-5">
           <TotpCard />
           <PasswordCard />
@@ -241,6 +244,24 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 function TotpCard() {
   const { user, setUser } = useAdmin()
+  return (
+    <Card>
+      <h2 className="mt-0 mb-1 flex items-center gap-2 text-lg font-bold text-ink">
+        <Smartphone size={19} className="text-brand" aria-hidden="true" /> İki adımlı giriş
+      </h2>
+      <p className="mt-0 mb-4 text-sm text-muted">Girişte şifreden sonra telefonunuzdaki doğrulama uygulamasının ürettiği 6 haneli kod istenir.</p>
+      <TotpSettings user={user} setUser={setUser} />
+    </Card>
+  )
+}
+
+/** required: zorunlu ilk kurulum ekranı (kapatma seçeneği ve öneri notu gösterilmez). */
+export function TotpSettings({ user, setUser, required = false, onCodesSaved }: {
+  user: AdminUser
+  setUser: (u: AdminUser) => void
+  required?: boolean
+  onCodesSaved?: () => void
+}) {
   const { notify } = useToast()
   const [setup, setSetup] = useState<{ secret: string; qr_svg: string } | null>(null)
   const [codes, setCodes] = useState<string[] | null>(null)
@@ -300,12 +321,7 @@ function TotpCard() {
   const left = user.recovery_codes_left ?? 0
 
   return (
-    <Card>
-      <h2 className="mt-0 mb-1 flex items-center gap-2 text-lg font-bold text-ink">
-        <Smartphone size={19} className="text-brand" aria-hidden="true" /> İki adımlı giriş
-      </h2>
-      <p className="mt-0 mb-4 text-sm text-muted">Girişte şifreden sonra telefonunuzdaki doğrulama uygulamasının ürettiği 6 haneli kod istenir.</p>
-
+    <>
       {codes && (
         <div className="mb-4 rounded-2xl border border-warn-ink/30 bg-warn-bg p-4 text-sm text-warn-ink">
           <p className="m-0 mb-2">
@@ -321,14 +337,21 @@ function TotpCard() {
           </ul>
           <div className="flex flex-wrap gap-2">
             <CopyButton text={codes.join('\n')} label="Kodları kopyala" />
-            <Button size="sm" variant="ghost" onClick={() => setCodes(null)}>
-              Kaydettim, gizle
+            <Button
+              size="sm"
+              variant={required ? 'primary' : 'ghost'}
+              onClick={() => {
+                setCodes(null)
+                onCodesSaved?.()
+              }}
+            >
+              {required ? 'Kaydettim, panele geç' : 'Kaydettim, gizle'}
             </Button>
           </div>
         </div>
       )}
 
-      {user.totp_enabled ? (
+      {required && user.totp_enabled ? null : user.totp_enabled ? (
         <>
           <p className="m-0 flex flex-wrap items-center gap-2 text-[15px] text-body">
             <Tag tone="ok" icon={<ShieldCheck size={12} aria-hidden="true" />}>
@@ -338,7 +361,7 @@ function TotpCard() {
           </p>
           {left <= 2 && <p className="mt-2 mb-0 text-sm text-warn-ink">Yedek kodlarınız azaldı: kapatıp yeniden kurarak yeni kodlar alın.</p>}
           <details className="mt-4">
-            <summary className="cursor-pointer text-sm font-semibold text-danger">Doğrulama uygulamasını kapat</summary>
+            <summary className="cursor-pointer text-sm font-semibold text-danger">Doğrulama uygulamasını kapat / yeniden kur</summary>
             <form onSubmit={disable} className="mt-3 flex flex-col gap-3">
               <Field label="Şifreniz" htmlFor="td-pass">
                 <TextInput id="td-pass" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
@@ -397,14 +420,77 @@ function TotpCard() {
         </form>
       ) : (
         <>
-          <p className="m-0 mb-3 rounded-xl bg-warn-bg p-3 text-sm text-warn-ink">
-            Kapalı. Şifreniz ele geçirilse bile hesabınıza girilememesi için açmanız önerilir.
-          </p>
+          {!required && (
+            <p className="m-0 mb-3 rounded-xl bg-warn-bg p-3 text-sm text-warn-ink">
+              Kapalı. Şifreniz ele geçirilse bile hesabınıza girilememesi için açmanız önerilir.
+            </p>
+          )}
           <ErrorNote>{error}</ErrorNote>
           <Button variant="primary" onClick={begin} loading={busy} icon={<ShieldCheck size={17} aria-hidden="true" />}>
             Kurulumu başlat
           </Button>
         </>
+      )}
+    </>
+  )
+}
+
+// ------------------------------------------------------- işlem geçmişi
+
+const AUDIT_PAGE = 10
+
+function AuditCard() {
+  const [items, setItems] = useState<AuditEntry[] | null>(null)
+  const [total, setTotal] = useState(0)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  // Hep baştan çekilir: arada yeni kayıt düşerse sayfalar kayıp aynı satır iki kez gelmesin
+  const load = useCallback(async (count: number) => {
+    setBusy(true)
+    try {
+      const r = await adminApi.audit(Math.min(count, 200), 0)
+      setItems(r.items)
+      setTotal(r.total)
+      setError('')
+    } catch (e) {
+      setError(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+  useEffect(() => {
+    load(AUDIT_PAGE)
+  }, [load])
+
+  return (
+    <Card>
+      <h2 className="mt-0 mb-1 flex items-center gap-2 text-lg font-bold text-ink">
+        <History size={19} className="text-brand" aria-hidden="true" /> İşlem geçmişi
+      </h2>
+      <p className="mt-0 mb-4 text-sm text-muted">Yöneticilerin girişleri ve yaptığı değişiklikler, en yeniden eskiye.</p>
+      <ErrorNote>{error}</ErrorNote>
+      {!items ? (
+        !error && <Loading />
+      ) : items.length === 0 ? (
+        <p className="m-0 text-sm text-muted">Henüz kayıt yok.</p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
+          {items.map((a) => (
+            <li key={a.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2.5 text-sm">
+              <span className="min-w-0 break-words text-body">
+                <strong className="text-ink">{a.user}</strong> · {a.action}
+                {a.target && <span className="text-muted"> ({a.target})</span>}
+              </span>
+              <time className="text-[13px] text-muted">{fmtDate(a.created_at)}</time>
+            </li>
+          ))}
+        </ul>
+      )}
+      {items && items.length < Math.min(total, 200) && (
+        <Button size="sm" className="mt-3" loading={busy} onClick={() => load(items.length + 20)}>
+          Daha fazla göster
+        </Button>
       )}
     </Card>
   )

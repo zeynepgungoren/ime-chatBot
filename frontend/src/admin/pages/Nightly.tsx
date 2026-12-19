@@ -4,6 +4,7 @@ import { adminApi, AdminApiError, fmtDate, toDate, type NightlyRun } from '../ap
 import { Button, Card, EmptyState, ErrorNote, Loading, PageHeader, Tag, useToast } from '../ui'
 
 const STEP_NAMES: Record<string, string> = {
+  saklama_suresi: 'Süresi dolan kayıtlar',
   yonerge: 'Yönerge',
   takvim_ve_sablonlar: 'Takvim ve şablonlar',
   bolum_sss: 'Bölüm SSS belgesi',

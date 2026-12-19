@@ -50,7 +50,8 @@ def test_chat_returns_answer_and_logs_question(client):
     r = client.post("/chat", json={"question": "  AGNO kaç olmalı?  "})
     assert r.status_code == 200
     # Kaynak, metinde parantez içinde değil yalnızca "Kaynak:" satırında (sources) gösterilir
-    assert r.json() == {**ANSWER, "answer": "AGNO en az 2.5 olmalıdır."}
+    assert r.json() == {**ANSWER, "answer": "AGNO en az 2.5 olmalıdır.",
+                        "logged_question": "AGNO kaç olmalı?"}
     assert client.logged and client.logged[0][0] == "AGNO kaç olmalı?"  # kırpılmış hâli
     assert client.logged[0][1]["answer"] == ANSWER["answer"]  # kayıtta kaynaklı metin kalır
 
@@ -309,3 +310,22 @@ def test_follow_up_and_multi_part_questions_are_not_matched_before_rewrite(clien
     monkeypatch.setattr(chat, "rewrite_question", lambda q, h: "Devamsızlık kaç gün?\nSon başvuru ne zaman?")
     client.post("/chat", json={"question": "devamsızlık ve son başvuru"})
     assert client.faq_checks == [("devamsızlık ve son başvuru", False)]  # çok parçalı: SSS'de aranmaz
+
+def test_personal_data_never_reaches_the_language_model(client, monkeypatch):
+    """Soru ve önceki konuşma, dil modeline giden her adımdan önce gizlenir."""
+    from app.services import rag_service
+
+    sent = []
+    monkeypatch.setattr(rag_service, "complete", lambda system, user, **kw: sent.append(user) or "  ")
+    monkeypatch.setattr(chat, "rewrite_question", rag_service.rewrite_question)
+    monkeypatch.setattr(chat, "generate_chat_response",
+                        lambda db, q, query_vec=None, **kw: sent.append(q) or dict(ANSWER))
+    private = ["201813709012", "ayse@ogr.balikesir.edu.tr", "0532 123 45 67"]
+    question = f"No {private[0]}, mail {private[1]}, tel {private[2]}. Başvurum ne oldu?"
+    history = [{"question": question, "answer": f"{private[1]} adresine yazılır."}]
+    for body in ({"question": question}, {"question": question, "history": history}):
+        assert client.post("/chat", json=body).status_code == 200
+    assert len(sent) == 4
+    seen = sent + [q for q, _ in client.faq_checks] + [args[0] for args in client.logged]
+    assert not any(p in text for p in private for text in seen)
+    assert all("Başvurum ne oldu?" in text for text in sent)
