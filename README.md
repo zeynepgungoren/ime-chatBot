@@ -4,6 +4,14 @@
 
 Öğrenciler İME ile ilgili sorularını sohbet eder gibi yazar. Asistan cevabı bölümün resmî belgelerinden bulur ve her cevabın altında hangi belgenin hangi maddesine dayandığını gösterir.
 
+### Tanıtım videosu
+
+<a href="docs/tanitim/ime-asistani-tanitim.mp4?raw=true"><img src="docs/tanitim/kapak.jpg" width="270" alt="İME Asistanı tanıtım videosu: kapak görseli"></a>
+
+1 dakikalık dikey video. Öğrencinin soru sorması ve kaynaklı cevap alması, cevabı olmayan sorunun danışmana iletilmesi, masaüstü görünümü, erişilebilirlik ayarları ve yönetici paneli gösterilir. İzlemek için görsele tıklayın: [ime-asistani-tanitim.mp4](docs/tanitim/ime-asistani-tanitim.mp4?raw=true).
+
+> Videodaki sorular, isimler, e-posta adresleri ve sayılar örnektir; gerçek kullanıcı verisi içermez.
+
 ---
 
 ## Proje hakkında
