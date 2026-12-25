@@ -6,9 +6,9 @@
 
 ### Tanıtım videosu
 
-<a href="docs/tanitim/ime-asistani-tanitim-yatay.mp4?raw=true"><img src="docs/tanitim/kapak-yatay.jpg" width="640" alt="İME Asistanı tanıtım videosu: kapak görseli"></a>
+<a href="docs/tanitim/ime-asistani-tanitim-yatay.mp4?raw=true"><img src="docs/tanitim/onizleme.gif" width="720" alt="İME Asistanı tanıtım videosunun iki kat hızlı, sessiz önizlemesi: soru-cevap, danışmana iletme, masaüstü görünümü, erişilebilirlik ve yönetici paneli"></a>
 
-1 dakikalık tanıtım videosu. Öğrencinin soru sorması ve kaynaklı cevap alması, cevabı olmayan sorunun danışmana iletilmesi, masaüstü görünümü, erişilebilirlik ayarları ve yönetici paneli gösterilir. İzlemek için görsele tıklayın.
+Yukarıdaki animasyon, 1 dakikalık tanıtım videosunun iki kat hızlı önizlemesidir. Videoda öğrencinin soru sorması ve kaynaklı cevap alması, cevabı olmayan sorunun danışmana iletilmesi, masaüstü görünümü, erişilebilirlik ayarları ve yönetici paneli gösterilir. Videoyu normal hızda izlemek için animasyona tıklayın.
 
 - Yatay (16:9): [ime-asistani-tanitim-yatay.mp4](docs/tanitim/ime-asistani-tanitim-yatay.mp4?raw=true)
 - Dikey (9:16, telefon ve sosyal medya için): [ime-asistani-tanitim.mp4](docs/tanitim/ime-asistani-tanitim.mp4?raw=true)
