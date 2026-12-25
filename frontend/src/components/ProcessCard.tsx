@@ -142,7 +142,7 @@ export function ProcessCard() {
         <p className="m-0 text-sm text-muted">Bu takvimdeki bütün tarihler geçti.</p>
       )}
 
-      <div className="flex min-h-40 flex-col gap-2">
+      <div className="flex min-h-40 flex-1 flex-col gap-2">
         <h3 className="m-0 flex items-center gap-2 text-sm font-semibold text-ink">
           <CalendarDays size={16} className="text-brand" aria-hidden="true" />
           Önemli tarihler
@@ -170,7 +170,7 @@ export function ProcessCard() {
           })}
         </ul>
       </div>
-      {cal.updated && <span className="text-xs text-muted">Takvim güncellemesi: {parseDay(cal.updated).toLocaleDateString('tr-TR')}</span>}
+      {cal.updated && <span className="mt-auto text-xs text-muted">Takvim güncellemesi: {parseDay(cal.updated).toLocaleDateString('tr-TR')}</span>}
     </section>
   )
 }

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Pin, Search, X } from 'lucide-react'
+import { CalendarDays, Check, ChevronDown, CircleHelp, ClipboardCheck, FileText, LayoutGrid, Pin, Presentation, Search, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, ApiError, type FaqItem } from '../utils/api'
 import { RichText } from '../utils/richText'
@@ -9,6 +9,15 @@ const ALL = 'Tümü'
 const OTHER = 'Diğer'
 // Sunucudaki faq_service.CATEGORIES ile aynı sıra
 const CATEGORIES = ['Takvim ve Tarihler', 'Başvuru ve Kontenjan', 'Rapor, Sunum ve Değerlendirme', 'Belgeler ve Formlar', OTHER]
+// Düğmelerde kısa ad ve simge; tam ad ekran okuyucuda ve fareyle üzerine gelince görünür
+const CATEGORY_STYLE: Record<string, { short: string; Icon: LucideIcon }> = {
+  [ALL]: { short: 'Tümü', Icon: LayoutGrid },
+  'Takvim ve Tarihler': { short: 'Takvim', Icon: CalendarDays },
+  'Başvuru ve Kontenjan': { short: 'Başvuru', Icon: ClipboardCheck },
+  'Rapor, Sunum ve Değerlendirme': { short: 'Rapor', Icon: Presentation },
+  'Belgeler ve Formlar': { short: 'Belgeler', Icon: FileText },
+  [OTHER]: { short: 'Diğer', Icon: CircleHelp },
+}
 
 export function FaqCard() {
   const [items, setItems] = useState<FaqItem[] | null>(null)
@@ -26,12 +35,22 @@ export function FaqCard() {
     return [ALL, ...[...CATEGORIES.filter((c) => c !== OTHER), ...extra, OTHER].filter((c) => present.has(c))]
   }, [items])
 
-  const visible = useMemo(() => {
+  // Aramayla eşleşenler; kategori sayıları da bunlardan hesaplanır
+  const matching = useMemo(() => {
     const q = normalize(query.trim())
-    return (items ?? []).filter(
-      (f) => (category === ALL || f.category === category) && (!q || normalize(`${f.question} ${f.answer}`).includes(q)),
-    )
-  }, [items, query, category])
+    return (items ?? []).filter((f) => !q || normalize(`${f.question} ${f.answer}`).includes(q))
+  }, [items, query])
+
+  const counts = useMemo(() => {
+    const n: Record<string, number> = { [ALL]: matching.length }
+    for (const f of matching) n[f.category] = (n[f.category] ?? 0) + 1
+    return n
+  }, [matching])
+
+  const visible = useMemo(
+    () => matching.filter((f) => category === ALL || f.category === category),
+    [matching, category],
+  )
 
 
   return (
@@ -51,18 +70,28 @@ export function FaqCard() {
         />
       </label>
       {categories.length > 2 && (
-        <div role="group" aria-label="Konuya göre süz" className="flex flex-wrap gap-1.5">
-          {categories.map((c) => (
-            <button
-              key={c}
-              type="button"
-              aria-pressed={category === c}
-              onClick={() => setCategory(c)}
-              className="min-h-9 rounded-full border border-line-strong px-3 text-[13px] text-body aria-pressed:border-brand aria-pressed:bg-brand-soft aria-pressed:font-semibold aria-pressed:text-brand"
-            >
-              {c}
-            </button>
-          ))}
+        <div role="group" aria-label="Konuya göre süz" className="grid grid-cols-3 gap-1 rounded-2xl bg-brand-soft/50 p-1.5 dark:bg-white/5">
+          {categories.map((c) => {
+            const { short, Icon } = CATEGORY_STYLE[c] ?? { short: c, Icon: CircleHelp }
+            const n = counts[c] ?? 0
+            return (
+              <button
+                key={c}
+                type="button"
+                aria-pressed={category === c}
+                aria-label={`${c}, ${n} soru`}
+                title={c}
+                onClick={() => setCategory(c)}
+                className="group/cat relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[12.5px] leading-tight font-medium text-body transition-colors hover:bg-surface hover:text-ink aria-pressed:bg-brand aria-pressed:text-brand-ink aria-pressed:shadow-sm"
+              >
+                <Icon size={18} aria-hidden="true" className="shrink-0 text-brand group-aria-pressed/cat:text-brand-ink" />
+                <span className="max-w-full truncate">{short}</span>
+                <span aria-hidden="true" className="absolute top-1 right-1.5 text-[10px] leading-none font-semibold text-muted tabular-nums group-aria-pressed/cat:text-brand-ink/80">
+                  {n}
+                </span>
+              </button>
+            )
+          })}
         </div>
       )}
 

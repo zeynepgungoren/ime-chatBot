@@ -1,7 +1,7 @@
-import { Inbox, LayoutDashboard, LogOut, MessageSquareText, MessagesSquare, Moon, MoonStar, ShieldCheck, Sun, Users } from 'lucide-react'
+import { Inbox, LayoutDashboard, LogOut, MessageSquareText, MessagesSquare, MoonStar, ShieldCheck, Users } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { LogoMark } from '../components/Art'
-import { useSettings } from '../utils/settings'
+import { ThemeToggle } from '../components/ThemeToggle'
 import { adminApi, setUnauthorizedHandler, type AdminUser } from './api'
 import { AuthCard, ForgotScreen, linkBtn, LoginScreen, SetPasswordScreen, TotpScreen, type AuthView } from './AuthScreens'
 import { FeedbackPage } from './pages/Feedback'
@@ -169,7 +169,7 @@ function Shell({ user, setUser, onLogout }: { user: AdminUser; setUser: (u: Admi
 
   useEffect(() => {
     const total = counts.forwarded + counts.feedback
-    document.title = `${total ? `(${total}) ` : ''}Yönetici · İME Asistanı`
+    document.title = `${total ? `(${total}) ` : ''}Yönetici · İME Asistanı · Balıkesir Üniversitesi`
   }, [counts])
 
   useEffect(() => {
@@ -201,8 +201,8 @@ function Shell({ user, setUser, onLogout }: { user: AdminUser; setUser: (u: Admi
         <TopBar user={user} onLogout={logout} />
 
         {/* Dar ekran: yatay kayan menü */}
-        <nav aria-label="Bölümler" className="shrink-0 overflow-x-auto border-b border-line bg-surface px-3 lg:hidden">
-          <ul className="m-0 flex list-none gap-1 p-0 py-2">
+        <nav aria-label="Bölümler" className="mx-auto w-full max-w-[1500px] shrink-0 px-3 pt-2 sm:px-6 lg:hidden">
+          <ul className="m-0 flex list-none gap-1 overflow-x-auto rounded-2xl border border-line bg-surface/75 p-1.5 backdrop-blur-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {PAGES.map(({ key, label, Icon }) => (
               <li key={key}>
                 <NavButton active={page === key} onClick={() => go(key)} compact>
@@ -261,52 +261,40 @@ function NavButton({ active, onClick, compact, children }: { active: boolean; on
 }
 
 function TopBar({ user, onLogout }: { user: AdminUser; onLogout: () => void }) {
-  const { settings, update } = useSettings()
+  // Öğrenci sayfasındaki başlıkla aynı tasarım: cam görünümlü, yüzen çubuk
   return (
-    <header className="shrink-0 border-b border-line bg-surface">
-      <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+    <header className="mx-auto w-full max-w-[1500px] shrink-0 px-3 pt-3 sm:px-6 sm:pt-4">
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface/75 py-2 pr-2 pl-2.5 shadow-[0_4px_24px_rgba(15,27,61,0.06)] backdrop-blur-xl sm:pr-2.5 sm:pl-3">
         <a href="/admin" className="flex min-w-0 items-center gap-3 text-ink no-underline">
-          <LogoMark size={44} />
-          <span className="flex min-w-0 flex-col">
-            <span className="text-lg font-extrabold tracking-tight">İME Asistanı</span>
-            <span className="text-sm text-muted">Yönetici paneli</span>
+          <LogoMark size={40} />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="truncate text-[10px] font-semibold uppercase leading-none tracking-wide text-brand sm:text-[11px] sm:tracking-wider">Balıkesir Üniversitesi</span>
+            <span className="truncate text-lg leading-tight font-extrabold tracking-tight">İME Asistanı</span>
+          </span>
+          <span className="hidden h-8 w-px shrink-0 bg-line md:block" aria-hidden="true" />
+          <span className="hidden items-center gap-1.5 rounded-full bg-brand-soft px-2.5 py-1 text-[13px] font-semibold text-brand md:inline-flex dark:bg-white/5">
+            <ShieldCheck size={15} aria-hidden="true" />
+            Yönetici paneli
           </span>
         </a>
-        <div className="flex items-center gap-2">
-          <div role="group" aria-label="Tema" className="flex gap-0.5 rounded-xl bg-brand-soft/70 p-1 dark:bg-white/5">
-            {(
-              [
-                { value: 'light', label: 'Açık tema', Icon: Sun },
-                { value: 'dark', label: 'Koyu tema', Icon: Moon },
-              ] as const
-            ).map(({ value, label, Icon }) => (
-              <button
-                key={value}
-                type="button"
-                aria-label={label}
-                aria-pressed={settings.theme === value}
-                onClick={() => update({ theme: value })}
-                className={`inline-flex size-9 items-center justify-center rounded-lg transition ${
-                  settings.theme === value ? 'bg-surface text-ink shadow-sm' : 'text-muted hover:text-ink'
-                }`}
-              >
-                <Icon size={18} aria-hidden="true" />
-              </button>
-            ))}
-          </div>
-          <span className="hidden items-center gap-2.5 rounded-xl border border-line px-3 py-1.5 sm:flex">
-            <span className="inline-flex size-8 items-center justify-center rounded-full bg-brand-soft text-sm font-bold text-brand" aria-hidden="true">
+
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <ThemeToggle />
+          <span className="mx-0.5 hidden h-6 w-px bg-line sm:block" aria-hidden="true" />
+          <span className="hidden items-center gap-2.5 sm:flex" title={user.email}>
+            <span className="inline-flex size-9 items-center justify-center rounded-full bg-gradient-to-br from-brand to-violet text-sm font-bold text-brand-ink" aria-hidden="true">
               {initials(user.name)}
             </span>
-            <span className="flex flex-col leading-tight">
+            <span className="hidden flex-col leading-tight lg:flex">
               <span className="text-sm font-semibold text-ink">{user.name}</span>
               <span className="text-xs text-muted">{user.email}</span>
             </span>
+            <span className="sr-only lg:hidden">{user.name}</span>
           </span>
           <button
             type="button"
             onClick={onLogout}
-            className="inline-flex h-11 items-center gap-2 rounded-xl border border-line-strong bg-surface px-3.5 text-[15px] font-medium text-ink hover:border-brand"
+            className="inline-flex h-10 items-center gap-2 rounded-xl px-2.5 text-[15px] font-medium text-body transition-colors hover:bg-brand-soft hover:text-ink sm:px-3 dark:hover:bg-white/5"
           >
             <LogOut size={18} aria-hidden="true" />
             <span>Çıkış</span>
