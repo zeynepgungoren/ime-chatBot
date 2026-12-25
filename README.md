@@ -10,7 +10,6 @@
 
 Yukarıdaki animasyon, 1 dakikalık tanıtım videosunun iki kat hızlı önizlemesidir. Videoda öğrencinin soru sorması ve kaynaklı cevap alması, cevabı olmayan sorunun danışmana iletilmesi, masaüstü görünümü, erişilebilirlik ayarları ve yönetici paneli gösterilir. Videoyu normal hızda izlemek için animasyona tıklayın.
 
-Video dosyası: [ime-asistani-tanitim-yatay.mp4](docs/tanitim/ime-asistani-tanitim-yatay.mp4?raw=true)
 
 > Videodaki sorular, isimler, e-posta adresleri ve sayılar örnektir; gerçek kullanıcı verisi içermez.
 
