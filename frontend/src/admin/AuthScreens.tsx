@@ -1,6 +1,7 @@
-import { KeyRound, LogIn, Mail, ShieldCheck } from 'lucide-react'
+import { KeyRound, LogIn, Mail, MessageSquare, ShieldCheck } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { LogoMark } from '../components/Art'
+import { ThemeToggle } from '../components/ThemeToggle'
 import { adminApi, AdminApiError, type AdminUser } from './api'
 import { Button, ErrorNote, Field, TextInput } from './ui'
 
@@ -8,21 +9,47 @@ export type AuthView = { kind: 'login'; info?: string } | { kind: 'totp'; challe
 
 export function AuthCard({ icon, title, intro, children }: { icon: ReactNode; title: string; intro?: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex min-h-full items-center justify-center bg-bg bg-[radial-gradient(1200px_500px_at_85%_-10%,var(--brand-soft),transparent_60%)] px-4 py-10">
-      <div className="w-full max-w-[440px]">
-        <div className="mb-6 flex items-center justify-center gap-3">
-          <LogoMark size={48} />
-          <span className="flex flex-col">
-            <span className="text-xl font-extrabold tracking-tight text-ink">İME Asistanı</span>
-            <span className="text-sm text-muted">Yönetici paneli</span>
+    <div className="flex min-h-full flex-col bg-bg bg-[radial-gradient(1200px_500px_at_85%_-10%,var(--brand-soft),transparent_60%)]">
+      {/* Panel ve öğrenci sayfasıyla aynı cam görünümlü başlık */}
+      <header className="mx-auto w-full max-w-[1500px] shrink-0 px-3 pt-3 sm:px-6 sm:pt-4">
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface/75 py-2 pr-2 pl-2.5 shadow-[0_4px_24px_rgba(15,27,61,0.06)] backdrop-blur-xl sm:pr-2.5 sm:pl-3">
+          <span className="flex min-w-0 items-center gap-3 text-ink">
+            <LogoMark size={40} />
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate text-[10px] font-semibold uppercase leading-none tracking-wide text-brand sm:text-[11px] sm:tracking-wider">Balıkesir Üniversitesi</span>
+              <span className="truncate text-lg leading-tight font-extrabold tracking-tight">İME Asistanı</span>
+            </span>
+            <span className="hidden h-8 w-px shrink-0 bg-line md:block" aria-hidden="true" />
+            <span className="hidden items-center gap-1.5 rounded-full bg-brand-soft px-2.5 py-1 text-[13px] font-semibold text-brand md:inline-flex dark:bg-white/5">
+              <ShieldCheck size={15} aria-hidden="true" />
+              Yönetici paneli
+            </span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <ThemeToggle />
+            <span className="mx-0.5 hidden h-6 w-px bg-line sm:block" aria-hidden="true" />
+            <a
+              href="/"
+              className="inline-flex h-10 items-center gap-2 rounded-xl px-2.5 text-[15px] font-medium text-body no-underline transition-colors hover:bg-brand-soft hover:text-ink sm:px-3 dark:hover:bg-white/5"
+            >
+              <MessageSquare size={18} aria-hidden="true" />
+              <span className="hidden sm:inline">Öğrenci sayfası</span>
+              <span className="sr-only sm:hidden">Öğrenci sayfası</span>
+            </a>
           </span>
         </div>
-        <main className="rounded-[24px] border border-line bg-surface p-6 shadow-[0_12px_40px_rgba(15,27,61,0.08)] sm:p-8">
+      </header>
+
+      <div className="flex flex-1 items-center justify-center px-4 py-10">
+        <main className="w-full max-w-[440px] rounded-[24px] border border-line bg-surface/85 p-6 shadow-[0_12px_40px_rgba(15,27,61,0.08)] backdrop-blur-xl sm:p-8">
           <div className="mb-5 flex items-center gap-3">
-            <span className="inline-flex size-11 items-center justify-center rounded-xl bg-brand-soft text-brand" aria-hidden="true">
+            <span className="inline-flex size-11 items-center justify-center rounded-xl bg-gradient-to-br from-brand to-violet text-brand-ink shadow-[0_6px_16px_rgba(47,91,234,0.25)]" aria-hidden="true">
               {icon}
             </span>
-            <h1 className="m-0 text-xl font-bold text-ink">{title}</h1>
+            <span className="flex flex-col gap-0.5">
+              <span className="text-[11px] font-semibold uppercase leading-none tracking-wider text-muted">Yönetici paneli</span>
+              <h1 className="m-0 text-xl font-bold text-ink">{title}</h1>
+            </span>
           </div>
           {intro && <p className="mt-0 mb-5 text-[15px] leading-relaxed text-muted">{intro}</p>}
           {children}

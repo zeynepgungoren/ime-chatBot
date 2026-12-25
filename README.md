@@ -1,11 +1,67 @@
 # İME Asistanı
 
-Balıkesir Üniversitesi Bilgisayar Mühendisliği öğrencilerinin **İşletmede Mesleki Eğitim (İME)** ile ilgili sorularını, bölümün resmî belgelerine dayanarak ve her cevapta kaynağını göstererek yanıtlayan web tabanlı soru-cevap asistanı.
+**Balıkesir Üniversitesi Bilgisayar Mühendisliği öğrencileri için İşletmede Mesleki Eğitim (İME) soru-cevap asistanı.**
 
-- Öğrenci soruyu kendi kelimeleriyle sorar; sistem cevabı yalnızca İME Uygulama Yönergesi, İME takvimi, bölümün SSS belgesi ve bölüm duyurularından üretir ve dayandığı maddeyi gösterir (ör. *İME Uygulama Yönergesi, Madde 11(2)-c*).
-- Belgelerde cevabı olmayan soruyu uydurmaz; öğrenci isterse soruyu **İME danışmanına iletir**. Danışmanın cevabı öğrenciye e-postayla gider ve Sıkça Sorulan Sorular (SSS) listesine eklenir.
-- Belgeler her gece bölüm web sitesinden kontrol edilir; değişen belge kendiliğinden yeniden işlenir.
-- Yönetici paneli (iki adımlı girişle korunur) üzerinden bekleyen sorular, geri bildirimler, soru kayıtları ve SSS yönetilir.
+Öğrenciler İME ile ilgili sorularını sohbet eder gibi yazar. Asistan cevabı bölümün resmî belgelerinden bulur ve her cevabın altında hangi belgenin hangi maddesine dayandığını gösterir.
+
+---
+
+## Proje hakkında
+
+### İME nedir?
+
+İşletmede Mesleki Eğitim, Bilgisayar Mühendisliği öğrencilerinin 8. yarıyılı bir işletmede tam zamanlı mesleki uygulamayla geçirdiği eğitim modelidir. Başvuru şartları, kontenjanlar, tarihler, devamsızlık sınırı, raporlar ve değerlendirme gibi kurallar birkaç ayrı belgeye dağılmış durumdadır:
+
+- İME Uygulama Yönergesi (onlarca madde, fıkra ve bent)
+- Her dönem yayımlanan İME takvimi ve kontenjan tablosu
+- Bölümün Sıkça Sorulan Sorular belgesi
+- Bölüm duyuruları
+- Fakülte ve bölüm sayfalarındaki form ve şablonlar
+
+### Hangi sorunu çözüyor?
+
+Öğrenciler aradıkları bilgiyi bu belgeler arasında bulmakta zorlanıyor ve aynı soruları tekrar tekrar İME danışmanına soruyor. Danışman da benzer soruları tek tek cevaplamak zorunda kalıyor.
+
+İME Asistanı bu bilgileri tek bir yerden, günün her saatinde ve kaynağıyla birlikte sunar. Danışmana yalnızca belgelerde cevabı gerçekten olmayan sorular ulaşır.
+
+### Öğrenci ne görür?
+
+Asistan bir web sayfası olarak açılır; giriş yapmak gerekmez.
+
+- **Sohbet:**
+  - Soru serbestçe yazılır. Örnek: *"AGNO'm 2.1, İME'ye başvurabilir miyim?"*
+  - Cevabın altında dayandığı kaynak gösterilir. Örnek: *İME Uygulama Yönergesi, Madde 11(2)-c*.
+  - Takip soruları anlaşılır. Örnek: *"peki bunu aşarsam ne olur?"*
+  - Tek mesajda sorulan birden fazla soru ayrı ayrı cevaplanır.
+- **Hazır konular:** "Başvuru ve AGNO", "Önemli tarihler", "Devamsızlık sınırı", "Rapor şablonları" ve "İşletme ve kurallar" düğmeleri tek tıkla soru sorar.
+- **Sıkça sorulan sorular:** Sol sütunda kategorilere ayrılmış ve aranabilir bir liste var. Kategoriler Takvim, Başvuru, Rapor, Belgeler ve Diğer.
+- **İME süreci kartı:** Sağ sütunda, güncel takvime göre öğrencinin hangi aşamada olduğunu ve yaklaşan tarihleri gösteren bir zaman çizelgesi bulunur.
+- **Form ve şablonlar:** Gereken belgeler kart olarak gösterilir ve sayfadan çıkmadan önizlenebilir.
+- **Danışmana iletme:** Belgelerde cevabı olmayan soruda asistan bilgi uydurmaz. Öğrenciye soruyu İME danışmanına iletmeyi önerir. Danışmanın cevabı öğrenciye e-postayla gider.
+- **Geri bildirim:** Öğrenci her cevabı kopyalayabilir, sesli dinleyebilir ve hatalı bulduğu cevabı açıklamasıyla bildirebilir.
+- **Erişilebilirlik:**
+  - Yazı boyutu, satır aralığı ve kolay okunur yazı tipi ayarlanabilir.
+  - Yüksek kontrast, koyu tema, bağlantıları vurgulama, animasyonları durdurma ve cevapları sesli okuma seçenekleri vardır.
+  - Sayfa klavye ve ekran okuyucuyla kullanılabilir; telefonda da çalışır.
+
+### Danışman ne yapar?
+
+Danışman ve diğer yetkililer, e-posta, şifre ve doğrulama uygulaması koduyla girilen bir **yönetici paneli** kullanır. Panelde şunları yapabilirler:
+
+- İletilen soruları cevaplamak. Cevap öğrenciye e-postayla gider ve istenirse SSS listesine eklenir.
+- Öğrencilerin hatalı bulduğu cevapları incelemek.
+- Sorulan bütün soruları ve cevaplanma oranlarını görmek.
+- Sistemin sık sorulan sorulardan kendiliğinden hazırladığı SSS başlıklarını onaylamak veya düzenlemek.
+
+### Bilgiler nasıl güncel kalır?
+
+Sistem her gece bölümün web sitesini kontrol eder. Yönerge, takvim, SSS belgesi veya şablonlardan biri değişmişse yeni sürümü kendiliğinden işler. Kimsenin belgeleri elle yüklemesi gerekmez.
+
+### Asistan neyi yapmaz?
+
+- Asistan bilgilendirme amaçlıdır; resmî kararlar için İME Komisyonu'na başvurulmalıdır.
+- Belgelerde olmayan bir konuda tahmin yürütmez.
+- Öğrencinin yazdığı e-posta, telefon, öğrenci numarası gibi kişisel bilgiler, dil modeline gönderilmeden ve kaydedilmeden önce gizlenir.
 
 ---
 

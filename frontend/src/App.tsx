@@ -68,7 +68,8 @@ export default function App() {
           <FaqCard />
         </aside>
         <Chat />
-        <aside className="hidden min-h-0 min-w-0 pb-20 xl:flex xl:flex-col" aria-label="İME süreci">
+        {/* Kart diğer sütunlarla aynı boyda; alttaki boşluk erişilebilirlik düğmesi içeriğin üstüne binmesin diye */}
+        <aside className="hidden min-h-0 min-w-0 xl:flex xl:flex-col [&>section]:flex-1 [&>section]:pb-16" aria-label="İME süreci">
           <ProcessCard />
         </aside>
       </main>

@@ -249,7 +249,9 @@ export function Chat() {
                 <h1 className="m-0 text-xl leading-tight font-bold tracking-tight text-ink sm:text-[26px] xl:text-[21px] 2xl:text-[24px]">
                   Merhaba! Başvuru, takvim, kontenjan, devamsızlık ve raporlar hakkında sorularını cevaplayabilirim.
                 </h1>
-                <p className="m-0 text-[15px] text-body">Cevaplar İME Uygulama Yönergesi ve güncel İME takviminden gelir.</p>
+                <p className="m-0 text-[15px] text-body">
+                  <strong className="font-semibold text-ink">İşletmede Mesleki Eğitim (İME):</strong> 8. yarıyılın bir işletmede tam zamanlı mesleki uygulamayla geçirildiği eğitim modeli. Cevaplar İME Uygulama Yönergesi, güncel İME takvimi ve bölümün SSS belgesinden gelir.
+                </p>
               </div>
               <HeroArt />
             </div>

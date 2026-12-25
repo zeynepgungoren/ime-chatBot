@@ -1,4 +1,4 @@
-import { Copy, History, KeyRound, Link2, ShieldCheck, ShieldOff, Smartphone, Trash2, UserPlus } from 'lucide-react'
+import { ChevronDown, Copy, History, KeyRound, Link2, ShieldCheck, ShieldOff, Smartphone, Trash2, UserPlus } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useAdmin } from '../AdminApp'
 import { adminApi, AdminApiError, fmtDate, type AdminUser, type AuditEntry, type LinkResult } from '../api'
@@ -459,39 +459,70 @@ function AuditCard() {
       setBusy(false)
     }
   }, [])
+  // Kapalı başlar; kayıtlar ilk açılışta çekilir
+  const [open, setOpen] = useState(false)
   useEffect(() => {
-    load(AUDIT_PAGE)
-  }, [load])
+    if (open && !items) load(AUDIT_PAGE)
+  }, [open, items, load])
 
   return (
     <Card>
-      <h2 className="mt-0 mb-1 flex items-center gap-2 text-lg font-bold text-ink">
-        <History size={19} className="text-brand" aria-hidden="true" /> İşlem geçmişi
+      <h2 className="m-0">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls="islem-gecmisi"
+          onClick={() => setOpen((v) => !v)}
+          className="-m-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-xl p-2 text-left transition-colors hover:bg-brand-soft/60 dark:hover:bg-white/5"
+        >
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="flex items-center gap-2 text-lg font-bold text-ink">
+              <History size={19} className="text-brand" aria-hidden="true" /> İşlem geçmişi
+              {items && <span className="rounded-full bg-brand-soft px-2 py-0.5 text-xs font-semibold text-brand dark:bg-white/5">{total}</span>}
+            </span>
+            <span className="text-sm font-normal text-muted">Yöneticilerin girişleri ve yaptığı değişiklikler, en yeniden eskiye.</span>
+          </span>
+          <ChevronDown
+            size={20}
+            aria-hidden="true"
+            className={`shrink-0 text-muted transition-transform duration-300 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
+          />
+        </button>
       </h2>
-      <p className="mt-0 mb-4 text-sm text-muted">Yöneticilerin girişleri ve yaptığı değişiklikler, en yeniden eskiye.</p>
-      <ErrorNote>{error}</ErrorNote>
-      {!items ? (
-        !error && <Loading />
-      ) : items.length === 0 ? (
-        <p className="m-0 text-sm text-muted">Henüz kayıt yok.</p>
-      ) : (
-        <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
-          {items.map((a) => (
-            <li key={a.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2.5 text-sm">
-              <span className="min-w-0 break-words text-body">
-                <strong className="text-ink">{a.user}</strong> · {a.action}
-                {a.target && <span className="text-muted"> ({a.target})</span>}
-              </span>
-              <time className="text-[13px] text-muted">{fmtDate(a.created_at)}</time>
-            </li>
-          ))}
-        </ul>
-      )}
-      {items && items.length < Math.min(total, 200) && (
-        <Button size="sm" className="mt-3" loading={busy} onClick={() => load(items.length + 20)}>
-          Daha fazla göster
-        </Button>
-      )}
+      {/* Açılıp kapanma: satır yüksekliği 0fr ile 1fr arasında yumuşak geçer */}
+      <div
+        id="islem-gecmisi"
+        inert={!open}
+        className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div className="pt-4">
+            <ErrorNote>{error}</ErrorNote>
+            {!items ? (
+              !error && <Loading />
+            ) : items.length === 0 ? (
+              <p className="m-0 text-sm text-muted">Henüz kayıt yok.</p>
+            ) : (
+              <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
+                {items.map((a) => (
+                  <li key={a.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2.5 text-sm">
+                    <span className="min-w-0 break-words text-body">
+                      <strong className="text-ink">{a.user}</strong> · {a.action}
+                      {a.target && <span className="text-muted"> ({a.target})</span>}
+                    </span>
+                    <time className="text-[13px] text-muted">{fmtDate(a.created_at)}</time>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {items && items.length < Math.min(total, 200) && (
+              <Button size="sm" className="mt-3" loading={busy} onClick={() => load(items.length + 20)}>
+                Daha fazla göster
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
     </Card>
   )
 }
