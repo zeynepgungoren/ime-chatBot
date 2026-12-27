@@ -93,8 +93,15 @@ Görevin öğrencinin SON SORUSUNU, resmi belgelerde aranabilecek düzgün bir s
   ("salı gelebilir miyim" -> "İME Komisyonu/danışmanı ile görüşmek için salı günü bölüme
   gelebilir miyim?"). Yer belirtilmişse ("okula", "işletmeye") ona dokunma.
 - Birden fazla soru sorulmuşsa hepsini koru ve her birini AYRI SATIRA yaz.
+- Öğrencinin KENDİ DURUMU hakkında verdiği bilgileri (AGNO veya not, sayılar, tarihler,
+  bölüm, sınıf, aldığı/verdiği dersler, devamsızlık günü vb.) AYNEN koru; cevap bu bilgiye
+  bağlıdır ("AGNO'm 2.45, derslerimi verdim, başvurabilir miyim?" -> "AGNO'm 2.45 ve
+  bütün derslerimi verdim; İME'ye başvurabilir miyim?"). Bunları asla silme.
 - Soru zaten düzgün ve tek başına anlaşılıyorsa soruyu hiç değiştirmeden tekrar yaz.
-Soruyu cevaplama; öğrencinin sormadığı bilgi, tarih veya ayrıntı ekleme. Yalnızca soruyu yaz."""
+Soruyu cevaplama; öğrencinin söylemediği yeni bilgi, tarih veya ayrıntı ekleme
+(öğrencinin söylediklerini korumak ekleme değildir). Yalnızca soruyu yaz."""
+
+NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
 REWRITE_ECHO_WORDS = {"aynen", "aynı", "aynısı", "değişiklik yok", "soru aynı"}
 MAX_HISTORY_TURNS = 3
@@ -119,7 +126,19 @@ def rewrite_question(question: str, history: list[dict]) -> str:
     # döndürürse (küçük modeller bunu yapabiliyor) orijinal soruyla devam et
     if not 0 < len(rewritten) <= 500 or tr_lower(rewritten).strip(" .!") in REWRITE_ECHO_WORDS:
         return question
+    lost = _numbers(question) - _numbers(rewritten)
+    if lost:
+        # Model öğrencinin verdiği bir sayıyı (ör. AGNO 2.45) silmiş: cevap bu bilgiye
+        # bağlı olabilir, bu yüzden öğrencinin kendi sorusu da cevap üretimine gider.
+        # Tek satıra eklenir; çok satırlı çıktı alt sorulara bölündüğü için son satıra.
+        logger.info("Soru düzeltme sayı sildi (%s); özgün soru eklendi", ", ".join(sorted(lost)))
+        return f"{rewritten} (Öğrencinin sorusu: {question.replace(chr(10), ' ')})"
     return rewritten
+
+
+def _numbers(text: str) -> set[str]:
+    """Metindeki sayılar; "2,45" ile "2.45" aynı sayılır."""
+    return {n.replace(",", ".") for n in NUMBER_RE.findall(text)}
 
 
 # ------------------------------------------------------------------ arama

@@ -264,6 +264,21 @@ def test_rewrite_question_ignores_echo_word(monkeypatch):
     assert rag.rewrite_question("kontenjan", []) == "İME kontenjanı kaç kişidir?"
 
 
+def test_rewrite_question_keeps_student_numbers(monkeypatch):
+    # 19.12.2026 bot testi: düzeltme "AGNO'm 2.45" bilgisini silmiş, bot öğrencinin
+    # başvuramayacağını söyleyememişti. Silinen sayı varsa özgün soru da gider.
+    question = "AGNO'm 2.45, bütün derslerimi de verdim. İME'ye başvurabilir miyim?"
+    monkeypatch.setattr(rag, "complete", lambda *_a, **_k: "İME'ye başvurabilir miyim?")
+    out = rag.rewrite_question(question, [])
+    assert out.startswith("İME'ye başvurabilir miyim?") and "2.45" in out and "\n" not in out
+
+
+def test_rewrite_question_number_check_ignores_decimal_separator(monkeypatch):
+    # Sayı korunduysa (virgül/nokta farkı önemsiz) düzeltilmiş soru olduğu gibi kullanılır
+    monkeypatch.setattr(rag, "complete", lambda *_a, **_k: "AGNO'm 2,45; İME'ye başvurabilir miyim?")
+    assert rag.rewrite_question("agnom 2.45 basvurabilirmiyim", []) == "AGNO'm 2,45; İME'ye başvurabilir miyim?"
+
+
 def test_strip_citations_keeps_explanations():
     sources = ["2026-2027 Bahar İME Takvimi", "İME Uygulama Yönergesi, Madde 11(a)"]
     answer = (
