@@ -4,6 +4,10 @@
 
 Öğrenciler İME ile ilgili sorularını sohbet eder gibi yazar. Asistan cevabı bölümün resmî belgelerinden bulur ve her cevabın altında hangi belgenin hangi maddesine dayandığını gösterir.
 
+**Canlı deneme sürümü:** https://ime.focusland.com.tr
+
+> Canlı sürüm, değerlendirme ve pilot kullanım için kiralanan geçici bir sunucuda çalışır; deneme süresi bitince kapanacaktır. Ücretsiz dil modeli kotası nedeniyle günde yaklaşık 35-40 soru yanıtlanabilir; kota dolarsa ertesi gün yeniden denenebilir. Kurulum adımları [deploy/README.md](deploy/README.md) dosyasındadır.
+
 ### Tanıtım videosu
 
 <a href="docs/tanitim/ime-asistani-tanitim-yatay.mp4?raw=true"><img src="docs/tanitim/onizleme.gif" width="720" alt="İME Asistanı tanıtım videosunun iki kat hızlı, sessiz önizlemesi: soru-cevap, danışmana iletme, masaüstü görünümü, erişilebilirlik ve yönetici paneli"></a>

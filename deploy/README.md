@@ -80,9 +80,8 @@ cat ~/.ssh/id_ed25519.pub
 "Allow write access" **işaretsiz** kalsın. Sonra:
 
 ```bash
-git clone git@github.com:zeynepgungoren/ime-chatBot.git
+git clone git@github.com:zeynepgungoren/ime-chatBot.git     # ilk bağlantıda "yes" yazın
 cd ime-chatBot
-ls docker-compose.prod.yml      # yoksa dosya başka bir daldadır: git switch DAL_ADI
 ```
 
 ## 5. Ayarlar (.env)
@@ -106,6 +105,13 @@ nano .env
 
 Değerin içinde `$` varsa değeri tek tırnak içine alın. `POSTGRES_HOST` ve `POSTGRES_PORT`'a dokunmayın;
 sunucuda kendiliğinden ayarlanır. Veritabanı ilk kez açıldıktan sonra `POSTGRES_PASSWORD`'ü yalnızca burada değiştirmek yetmez.
+`REQUIRE_ADMIN_2FA=true` kalsın, `ENABLE_API_DOCS` boş kalsın.
+
+**Groq kotası:** Ücretsiz Groq anahtarında `openai/gpt-oss-120b` için günde yaklaşık 200.000 token ve 100 istek sınırı vardır.
+Bir cevap 2-3 istek ve yaklaşık 5.500 token harcar; yani ücretsiz anahtar günde **en fazla 35-40 cevap** verir
+(gece görevi de bu kotadan yer). Sınır dolunca öğrenciler cevap alamaz. Öğrencilere açmadan önce
+[console.groq.com](https://console.groq.com) üzerinden ücretli (Developer) plana geçin ve güncel sınırları oradaki
+*Limits* sayfasından kontrol edin.
 
 ## 6. Verileri aktarma ve başlatma
 
@@ -120,7 +126,7 @@ scp $HOME\ime.dump ime@SUNUCU_IP:
 ssh ime@SUNUCU_IP chmod 600 ime.dump
 ```
 
-**[SUNUCU]** Derleme ve modelin inmesi ilk seferde uzun sürebilir:
+**[SUNUCU]** Derleme ve modelin inmesi ilk seferde uzun sürebilir. `restore.sh` onay ister: `evet` yazın.
 
 ```bash
 docker compose -f docker-compose.prod.yml build
@@ -138,7 +144,10 @@ docker exec ime-db rm /tmp/ime.dump
 Remove-Item $HOME\ime.dump
 ```
 
-Yönetici hesabınız aynı e-posta ve şifreyle çalışır. Veri aktarmadan başlarsanız ilk yöneticiyi açın:
+Yönetici hesabınız aynı e-posta, şifre ve doğrulama uygulamasıyla çalışır. Girdikten sonra
+**Yöneticiler ve hesabım** sayfasında deneme için açılmış hesap varsa silin.
+
+Veri aktarmadan başlarsanız ilk yöneticiyi açın. Şifre ekranda görünmeden iki kez sorulur:
 
 ```bash
 docker compose -f docker-compose.prod.yml exec app python -m app.scripts.create_admin --email siz@ornek.com --name "Ad Soyad"
@@ -147,9 +156,11 @@ docker compose -f docker-compose.prod.yml exec app python -m app.scripts.create_
 ## 7. Kontrol
 
 - `https://ime.ornek.com` açılıyor ve kilit simgesi var; bir soru sorunca cevap geliyor
+- `http://ime.ornek.com` yazınca `https://` adresine geçiyor
 - `https://ime.ornek.com/admin` iki adımlı giriş istiyor
 - `https://ime.ornek.com/docs` açılmıyor (404)
 - `docker compose -f docker-compose.prod.yml logs app | grep "Güvenlik ayarı"` boş
+- `sudo ss -tlnp | grep 5432` boş (veritabanı dışarıya açık değil)
 
 ## 8. Günlük yedek
 
@@ -162,7 +173,8 @@ Yedekler `~/ime-backups` içinde 14 gün tutulur. Sunucu giderse onlar da gider;
 ve öğrenci verisi içerdikleri için kimseyle paylaşmayın:
 
 ```powershell
-scp -r ime@SUNUCU_IP:ime-backups $HOME\ime-backups
+New-Item -ItemType Directory -Force $HOME\ime-backups | Out-Null
+scp "ime@SUNUCU_IP:ime-backups/*.dump" $HOME\ime-backups\
 ```
 
 Geri yükleme: `bash deploy/restore.sh ~/ime-backups/DOSYA.dump`, sonra `docker compose -f docker-compose.prod.yml up -d`.
@@ -177,6 +189,7 @@ Geri yükleme: `bash deploy/restore.sh ~/ime-backups/DOSYA.dump`, sonra `docker 
 | Durdurma | `docker compose -f docker-compose.prod.yml stop` |
 | Telefon ve yedek kodlar kaybolduysa | `docker compose -f docker-compose.prod.yml exec app python -m app.scripts.create_admin --email siz@ornek.com --disable-2fa` |
 | Eski imajları silme | `docker image prune -f` |
+| Yeniden başlatma gerekiyor mu (ayda bir bakın) | `ls /var/run/reboot-required` dosyayı gösterirse `sudo reboot`; servisler kendiliğinden açılır |
 
 `down -v` komutunu **kullanmayın**: veritabanını da siler.
 
@@ -184,6 +197,10 @@ Geri yükleme: `bash deploy/restore.sh ~/ime-backups/DOSYA.dump`, sonra `docker 
 
 1. Eski sunucuda `bash deploy/backup.sh` çalıştırın, yedeği yeni sunucuya kopyalayın.
 2. Yeni sunucuda 1-5. adımları yapın: yeni şifreler, yeni `PUBLIC_BASE_URL`.
-3. `bash deploy/restore.sh` ile yükleyip başlatın. Deneme soruları gitmesin isterseniz 6. adımdaki
-   `--exclude-table-data` seçenekleriyle ayrı bir yedek alın.
+3. `bash deploy/restore.sh` ile yükleyip başlatın. Öğrenci soruları ve kayıtlar taşınmasın isterseniz
+   eski sunucuda yedeği şöyle alın:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --exclude-table-data=question_logs --exclude-table-data=answer_feedback --exclude-table-data=forwarded_questions --exclude-table-data=admin_sessions --exclude-table-data=admin_tokens --exclude-table-data=admin_audit_log --exclude-table-data=nightly_runs' > ~/ime-tasima.dump
+   ```
 4. Yenisi çalışınca eski sunucudaki verileri, yedekleri ve `.env`'i silin.
